@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klina 架构文档</title>
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <h1>Klina 架构文档</h1>
+    <div class="lang"><a href="index.html" hreflang="en" lang="en">English</a></div>
+  </div>
+  <p class="lead">macOS 优先、本地运行的模块化单体智能助手：三个进程、九层模块、
+    一条执行路径、一个场景协议。</p>
+
+  <div class="cards" style="margin-top:24px">
+    <div class="card">
+      <div class="n">总览</div>
+      <div class="t">总架构</div>
+      <div class="s">运行形态、分层、一次语音回合、架构铁律。</div>
+      <div class="links"><a href="overview.html">html 图</a><a href="overview.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">参考</div>
+      <div class="t">提示词总览</div>
+      <div class="s">规划、执行器、视觉与工艺提示词全文，以及版本和哈希。</div>
+      <div class="links"><a href="prompts.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">外部</div>
+      <div class="t">仓库主页</div>
+      <div class="s">构建方式、快速开始与目录说明。</div>
+      <div class="links"><a href="https://github.com/UnmetDecade/Klina">GitHub</a></div>
+    </div>
+  </div>
+
+  <h2>分层文档</h2>
+  <div class="cards">
+    <div class="card">
+      <div class="n">L1</div><div class="t">基础与领域</div>
+      <div class="s">common · domain · credentials</div>
+      <div class="links"><a href="layers/foundation.html">html 图</a><a href="layers/foundation.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L2</div><div class="t">安全、记忆与存储</div>
+      <div class="s">security · memory · storage</div>
+      <div class="links"><a href="layers/safety-storage.html">html 图</a><a href="layers/safety-storage.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L3</div><div class="t">工具与设备</div>
+      <div class="s">tools · home · home_tools</div>
+      <div class="links"><a href="layers/tools-devices.html">html 图</a><a href="layers/tools-devices.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L4</div><div class="t">智能与代理</div>
+      <div class="s">intelligence · agents</div>
+      <div class="links"><a href="layers/intelligence-agents.html">html 图</a><a href="layers/intelligence-agents.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L5</div><div class="t">协议与传输</div>
+      <div class="s">protocol · ipc · client · client_ipc</div>
+      <div class="links"><a href="layers/transport.html">html 图</a><a href="layers/transport.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L6</div><div class="t">守护进程与控制台</div>
+      <div class="s">daemon · console</div>
+      <div class="links"><a href="layers/daemon-console.html">html 图</a><a href="layers/daemon-console.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L7</div><div class="t">桌面呈现</div>
+      <div class="s">apps/assistant · speech_helper</div>
+      <div class="links"><a href="layers/desktop.html">html 图</a><a href="layers/desktop.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L8</div><div class="t">场景与渲染</div>
+      <div class="s">khse · hologram · class-opengl</div>
+      <div class="links"><a href="layers/scene-render.html">html 图</a><a href="layers/scene-render.md">md</a></div>
+    </div>
+    <div class="card">
+      <div class="n">L9</div><div class="t">语音合成与外部大脑</div>
+      <div class="s">tts · tools/claude_agent_bridge</div>
+      <div class="links"><a href="layers/voice-bridge.html">html 图</a><a href="layers/voice-bridge.md">md</a></div>
+    </div>
+  </div>
+
+  <footer>Klina · 架构文档 · 2026-12-03</footer>
+</main>
+</body>
+</html>

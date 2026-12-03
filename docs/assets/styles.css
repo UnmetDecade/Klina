@@ -1,5 +1,5 @@
 /* Klina 架构文档共用样式：不依赖外部资源，离线与 GitHub Pages 一致。 */
-:root {
+:root, :root[data-theme="light"] {
   color-scheme: light dark;
   --bg: #f6f7fb;
   --panel: #ffffff;
@@ -14,7 +14,8 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #0d1119;
     --panel: #141a24;
     --ink: #e8edf6;
@@ -26,6 +27,19 @@
     --warm-soft: #2a1d12;
     --ok: #46c98a;
   }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1119;
+  --panel: #141a24;
+  --ink: #e8edf6;
+  --muted: #9aa6b8;
+  --line: #26303f;
+  --accent: #6f9bff;
+  --accent-soft: #17233c;
+  --warm: #ffab6b;
+  --warm-soft: #2a1d12;
+  --ok: #46c98a;
 }
 * { box-sizing: border-box; }
 body {
@@ -43,6 +57,16 @@ main {
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: 30px; line-height: 1.25; margin: 8px 0 4px; }
+.page-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.lang { font-size: 13px; }
+.lang a { color: var(--muted); }
+.lang a:hover { color: var(--accent); }
 h2 { font-size: 21px; margin: 36px 0 10px; }
 h3 { font-size: 17px; margin: 24px 0 8px; }
 p, li { color: var(--ink); }
