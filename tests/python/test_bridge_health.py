@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 BRIDGE_DIR = (pathlib.Path(__file__).resolve().parents[2]
               / "tools" / "claude_agent_bridge")
@@ -39,21 +40,26 @@ class BridgeHealthTest(unittest.TestCase):
         self.assertNotEqual(snapshot["status"], "healthy")
 
     def test_failed_turn_degrades_agent_until_a_success(self):
-        bridge._record_agent_result(False, "timeout", "Claude 响应超时")
-        snapshot = bridge._health_snapshot()
-        agent = self.components(snapshot)["agent"]
-        self.assertEqual(agent["status"], "degraded")
-        self.assertEqual(agent["error_code"], "timeout")
-        self.assertIn("超时", agent["error_summary"])
-        self.assertGreater(agent["last_error_at"], 0)
-        self.assertEqual(snapshot["status"], "degraded")
+        # Overall status is the worst component, so an environment without the
+        # claude CLI would report "unavailable" for a reason unrelated to the
+        # agent. Pin the CLI probe to a known executable to keep this test
+        # about the agent's own transition.
+        with mock.patch.object(bridge, "CLAUDE_BIN", sys.executable):
+            bridge._record_agent_result(False, "timeout", "Claude 响应超时")
+            snapshot = bridge._health_snapshot()
+            agent = self.components(snapshot)["agent"]
+            self.assertEqual(agent["status"], "degraded")
+            self.assertEqual(agent["error_code"], "timeout")
+            self.assertIn("超时", agent["error_summary"])
+            self.assertGreater(agent["last_error_at"], 0)
+            self.assertEqual(snapshot["status"], "degraded")
 
-        bridge._record_agent_result(True)
-        snapshot = bridge._health_snapshot()
-        agent = self.components(snapshot)["agent"]
-        self.assertEqual(agent["status"], "healthy")
-        self.assertEqual(agent["error_code"], "")
-        self.assertGreater(agent["last_success_at"], 0)
+            bridge._record_agent_result(True)
+            snapshot = bridge._health_snapshot()
+            agent = self.components(snapshot)["agent"]
+            self.assertEqual(agent["status"], "healthy")
+            self.assertEqual(agent["error_code"], "")
+            self.assertGreater(agent["last_success_at"], 0)
 
     def test_cancel_kill_timeout_is_reported(self):
         bridge._record_cancel_result({"cancelled": True, "state": "cancelled"})
