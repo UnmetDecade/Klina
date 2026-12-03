@@ -1,0 +1,809 @@
+{
+  "schema": "khse.scene",
+  "version": "1.0",
+  "scene": {
+    "id": "ref.engine_cutaway",
+    "title": "直列三缸四冲程剖切",
+    "domain": "mechanical.engine_four_stroke",
+    "duration": 12.0,
+    "loop": true
+  },
+  "environment": {
+    "background": {
+      "mode": "gradient",
+      "top_color": "#050607",
+      "bottom_color": "#0C1113",
+      "glow_color": "#D08A4A",
+      "glow_x": 0.5,
+      "glow_y": 0.6,
+      "glow_size": 0.6,
+      "glow_strength": 0.045,
+      "vignette": 0.5
+    }
+  },
+  "visual_style": {
+    "primary_color": "#C9D8DE",
+    "secondary_color": "#42565C",
+    "accent_color": "#FFB870",
+    "glow_intensity": 0.26,
+    "preset": "cinematic_technical"
+  },
+  "lighting": {
+    "key_direction": [
+      -0.55,
+      0.78,
+      0.5
+    ],
+    "key_color": "#FFE9CE",
+    "intensity": 1.1,
+    "ambient": 0.7,
+    "fill": 1.4
+  },
+  "camera": {
+    "auto_frame": true,
+    "frame_margin": 1.4,
+    "shots": [
+      {
+        "id": "three_quarter",
+        "preset": "three_quarter",
+        "position": [
+          3.8,
+          2.5,
+          4.5
+        ],
+        "target": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "start": 0,
+        "end": 6.5
+      },
+      {
+        "id": "cutaway",
+        "preset": "close_up",
+        "position": [
+          1.9,
+          1.65,
+          3.0
+        ],
+        "target": [
+          0.0,
+          0.9,
+          0.2
+        ],
+        "start": 6.5,
+        "end": 12.0
+      }
+    ]
+  },
+  "objects": [
+    {
+      "id": "engine",
+      "type": "group",
+      "semantic_role": "engine"
+    },
+    {
+      "id": "crankcase",
+      "type": "mesh",
+      "parent": "engine",
+      "geometry": {
+        "procedural": "engine.crankcase",
+        "params": {
+          "width": 0.84,
+          "height": 0.68,
+          "depth": 2.35
+        }
+      },
+      "color": "#AFC4CC",
+      "appearance": {
+        "mode": "hybrid",
+        "opacity": 0.42
+      },
+      "semantic_role": "crankcase"
+    },
+    {
+      "id": "crank_joint",
+      "type": "joint",
+      "parent": "engine",
+      "transform": {
+        "translation": [
+          0.0,
+          0.42,
+          0.0
+        ]
+      },
+      "joint": {
+        "type": "revolute",
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "limits": [
+          0,
+          0
+        ]
+      },
+      "semantic_role": "crank_joint"
+    },
+    {
+      "id": "crankshaft",
+      "type": "mesh",
+      "parent": "crank_joint",
+      "geometry": {
+        "procedural": "engine.crankshaft",
+        "params": {
+          "crank_radius": 0.16,
+          "journal_radius": 0.05,
+          "web_radius": 0.16,
+          "flywheel_radius": 0.27
+        }
+      },
+      "color": "#FFC978",
+      "appearance": {
+        "mode": "surface_with_edges",
+        "opacity": 0.85
+      },
+      "semantic_role": "crankshaft"
+    },
+    {
+      "id": "flywheel",
+      "type": "primitive",
+      "parent": "crank_joint",
+      "geometry": {
+        "primitive": "torus",
+        "params": {
+          "major_radius": 0.34,
+          "minor_radius": 0.05
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          -1.32
+        ]
+      },
+      "color": "#E8B96A",
+      "appearance": {
+        "mode": "surface_with_edges",
+        "opacity": 0.85
+      },
+      "semantic_role": "flywheel"
+    },
+    {
+      "id": "cyl_1",
+      "type": "group",
+      "parent": "engine",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          -0.78
+        ]
+      }
+    },
+    {
+      "id": "cylinder_1",
+      "type": "mesh",
+      "parent": "cyl_1",
+      "geometry": {
+        "procedural": "engine.cylinder",
+        "params": {
+          "radius": 0.19,
+          "base_y": 0.3,
+          "deck_y": 1.05
+        }
+      },
+      "color": "#BFD8E4",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.3
+      },
+      "semantic_role": "cylinder"
+    },
+    {
+      "id": "head_1",
+      "type": "mesh",
+      "parent": "cyl_1",
+      "geometry": {
+        "procedural": "engine.head",
+        "params": {
+          "half_width": 0.28,
+          "base_y": 1.05,
+          "deck_y": 1.32,
+          "half_depth": 0.24
+        }
+      },
+      "appearance": {
+        "mode": "hybrid",
+        "opacity": 0.42
+      }
+    },
+    {
+      "id": "piston_1",
+      "type": "mesh",
+      "parent": "cyl_1",
+      "geometry": {
+        "procedural": "engine.piston",
+        "params": {
+          "radius": 0.16,
+          "crown": 0.14,
+          "skirt": -0.14
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          0.84,
+          0.0
+        ]
+      },
+      "color": "#FFD79A",
+      "appearance": {
+        "mode": "surface_with_edges",
+        "opacity": 0.9
+      },
+      "semantic_role": "piston"
+    },
+    {
+      "id": "spark_1",
+      "type": "mesh",
+      "parent": "cyl_1",
+      "geometry": {
+        "procedural": "engine.spark_plug",
+        "params": {
+          "length": 0.24,
+          "radius": 0.035
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.32,
+          0.0
+        ]
+      },
+      "color": "#FFE0B0"
+    },
+    {
+      "id": "flash_1",
+      "type": "primitive",
+      "parent": "cyl_1",
+      "geometry": {
+        "primitive": "sphere",
+        "params": {
+          "radius": 0.05
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.02,
+          0.0
+        ]
+      },
+      "color": "#FFB45A",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.9,
+        "emissive": 1.4
+      }
+    },
+    {
+      "id": "cyl_2",
+      "type": "group",
+      "parent": "engine",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "cylinder_2",
+      "type": "mesh",
+      "parent": "cyl_2",
+      "geometry": {
+        "procedural": "engine.cylinder",
+        "params": {
+          "radius": 0.19,
+          "base_y": 0.3,
+          "deck_y": 1.05
+        }
+      },
+      "color": "#BFD8E4",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.3
+      }
+    },
+    {
+      "id": "head_2",
+      "type": "mesh",
+      "parent": "cyl_2",
+      "geometry": {
+        "procedural": "engine.head",
+        "params": {
+          "half_width": 0.28,
+          "base_y": 1.05,
+          "deck_y": 1.32,
+          "half_depth": 0.24
+        }
+      },
+      "appearance": {
+        "mode": "hybrid",
+        "opacity": 0.42
+      }
+    },
+    {
+      "id": "piston_2",
+      "type": "mesh",
+      "parent": "cyl_2",
+      "geometry": {
+        "procedural": "engine.piston",
+        "params": {
+          "radius": 0.16,
+          "crown": 0.14,
+          "skirt": -0.14
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.02,
+          0.0
+        ]
+      },
+      "color": "#FFD79A",
+      "appearance": {
+        "mode": "surface_with_edges",
+        "opacity": 0.9
+      },
+      "semantic_role": "piston"
+    },
+    {
+      "id": "spark_2",
+      "type": "mesh",
+      "parent": "cyl_2",
+      "geometry": {
+        "procedural": "engine.spark_plug",
+        "params": {
+          "length": 0.24,
+          "radius": 0.035
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.32,
+          0.0
+        ]
+      },
+      "color": "#FFE0B0"
+    },
+    {
+      "id": "flash_2",
+      "type": "primitive",
+      "parent": "cyl_2",
+      "geometry": {
+        "primitive": "sphere",
+        "params": {
+          "radius": 0.05
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.18,
+          0.0
+        ]
+      },
+      "color": "#FFB45A",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.9,
+        "emissive": 1.4
+      }
+    },
+    {
+      "id": "cyl_3",
+      "type": "group",
+      "parent": "engine",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.78
+        ]
+      }
+    },
+    {
+      "id": "cylinder_3",
+      "type": "mesh",
+      "parent": "cyl_3",
+      "geometry": {
+        "procedural": "engine.cylinder",
+        "params": {
+          "radius": 0.19,
+          "base_y": 0.3,
+          "deck_y": 1.05
+        }
+      },
+      "color": "#BFD8E4",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.3
+      }
+    },
+    {
+      "id": "head_3",
+      "type": "mesh",
+      "parent": "cyl_3",
+      "geometry": {
+        "procedural": "engine.head",
+        "params": {
+          "half_width": 0.28,
+          "base_y": 1.05,
+          "deck_y": 1.32,
+          "half_depth": 0.24
+        }
+      },
+      "appearance": {
+        "mode": "hybrid",
+        "opacity": 0.42
+      }
+    },
+    {
+      "id": "piston_3",
+      "type": "mesh",
+      "parent": "cyl_3",
+      "geometry": {
+        "procedural": "engine.piston",
+        "params": {
+          "radius": 0.16,
+          "crown": 0.14,
+          "skirt": -0.14
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          0.9,
+          0.0
+        ]
+      },
+      "color": "#FFD79A",
+      "appearance": {
+        "mode": "surface_with_edges",
+        "opacity": 0.9
+      },
+      "semantic_role": "piston"
+    },
+    {
+      "id": "spark_3",
+      "type": "mesh",
+      "parent": "cyl_3",
+      "geometry": {
+        "procedural": "engine.spark_plug",
+        "params": {
+          "length": 0.24,
+          "radius": 0.035
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.32,
+          0.0
+        ]
+      },
+      "color": "#FFE0B0"
+    },
+    {
+      "id": "flash_3",
+      "type": "primitive",
+      "parent": "cyl_3",
+      "geometry": {
+        "primitive": "sphere",
+        "params": {
+          "radius": 0.05
+        }
+      },
+      "transform": {
+        "translation": [
+          0.0,
+          1.02,
+          0.0
+        ]
+      },
+      "color": "#FFB45A",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.9,
+        "emissive": 1.4
+      }
+    },
+    {
+      "id": "intake_pipe",
+      "type": "primitive",
+      "parent": "engine",
+      "geometry": {
+        "primitive": "cylinder",
+        "params": {
+          "radius": 0.05,
+          "height": 2.2
+        }
+      },
+      "transform": {
+        "translation": [
+          -0.3,
+          1.42,
+          0.0
+        ],
+        "rotation_euler_deg": [
+          90,
+          0,
+          0
+        ]
+      },
+      "color": "#8FC8E0",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.45
+      }
+    },
+    {
+      "id": "exhaust_pipe",
+      "type": "primitive",
+      "parent": "engine",
+      "geometry": {
+        "primitive": "cylinder",
+        "params": {
+          "radius": 0.055,
+          "height": 2.2
+        }
+      },
+      "transform": {
+        "translation": [
+          0.3,
+          1.42,
+          0.0
+        ],
+        "rotation_euler_deg": [
+          90,
+          0,
+          0
+        ]
+      },
+      "color": "#E0A070",
+      "appearance": {
+        "mode": "transparent_surface",
+        "opacity": 0.45
+      }
+    }
+  ],
+  "animations": [
+    {
+      "id": "crank_spin",
+      "target": "crank_joint",
+      "property": "joint_angle_deg",
+      "loop": true,
+      "keyframes": [
+        {
+          "t": 0,
+          "value": 0
+        },
+        {
+          "t": 12,
+          "value": 720
+        }
+      ]
+    },
+    {
+      "id": "piston_1_stroke",
+      "target": "piston_1",
+      "property": "translation",
+      "loop": true,
+      "keyframes": [
+        {
+          "t": 0,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 3,
+          "value": [
+            0,
+            1.02,
+            0
+          ]
+        },
+        {
+          "t": 6,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 9,
+          "value": [
+            0,
+            0.66,
+            0
+          ]
+        },
+        {
+          "t": 12,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "piston_2_stroke",
+      "target": "piston_2",
+      "property": "translation",
+      "loop": true,
+      "keyframes": [
+        {
+          "t": 0,
+          "value": [
+            0,
+            1.02,
+            0
+          ]
+        },
+        {
+          "t": 3,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 6,
+          "value": [
+            0,
+            0.66,
+            0
+          ]
+        },
+        {
+          "t": 9,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 12,
+          "value": [
+            0,
+            1.02,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "piston_3_stroke",
+      "target": "piston_3",
+      "property": "translation",
+      "loop": true,
+      "keyframes": [
+        {
+          "t": 0,
+          "value": [
+            0,
+            0.66,
+            0
+          ]
+        },
+        {
+          "t": 3,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 6,
+          "value": [
+            0,
+            1.02,
+            0
+          ]
+        },
+        {
+          "t": 9,
+          "value": [
+            0,
+            0.84,
+            0
+          ]
+        },
+        {
+          "t": 12,
+          "value": [
+            0,
+            0.66,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "id": "piston_label",
+      "text": "活塞 · 往复运动",
+      "anchor": {
+        "object": "piston_2",
+        "offset": [
+          0.28,
+          0.05,
+          0
+        ]
+      },
+      "type": "component_label",
+      "priority": 8
+    },
+    {
+      "id": "crank_label",
+      "text": "曲轴 · 旋转输出",
+      "anchor": {
+        "object": "crankshaft",
+        "offset": [
+          0.0,
+          -0.35,
+          0.3
+        ]
+      },
+      "type": "component_label",
+      "priority": 7
+    },
+    {
+      "id": "valve_label",
+      "text": "进排气门",
+      "anchor": {
+        "object": "intake_pipe",
+        "offset": [
+          -0.25,
+          0.15,
+          0
+        ]
+      },
+      "type": "component_label",
+      "priority": 6
+    },
+    {
+      "id": "cycle_label",
+      "text": "进气 · 压缩 · 做功 · 排气",
+      "anchor": {
+        "object": "head_1",
+        "offset": [
+          0.0,
+          0.45,
+          0
+        ]
+      },
+      "type": "phase_label",
+      "priority": 5
+    }
+  ]
+}

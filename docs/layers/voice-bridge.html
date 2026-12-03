@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L9 语音合成与外部大脑 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L9</div>
+  <h1>L9 语音合成与外部大脑</h1>
+  <p class="lead">Kokoro 常驻合成进程，以及通往外部大脑的桥。文字版见
+    <a href="voice-bridge.md">voice-bridge.md</a>。</p>
+
+  <h2>两条链路</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">klina_assistant</span><span class="d">按句切块</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">tts/server.py</span><span class="d">模型常驻</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">WAV</span><span class="d">首句先出</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">AudioPlayer</span><span class="d">L7</span></div>
+    </div>
+    <div class="flow" style="margin-top:10px">
+      <div class="node"><span class="k">BridgeSupervisor</span><span class="d">L6 监管</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">bridge.py</span><span class="d">/v1/agent</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">外部大脑</span><span class="d">台词 + 场景 + 意图</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">klina_mcp</span><span class="d">设备 / display_publish</span></div>
+    </div>
+    <p class="caption">桥接不执行工具、不渲染；它产出的 <code>ToolCall</code> 回到守护进程同权同审。</p>
+  </div>
+
+  <h2>文件</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">tts/</div><div class="body">
+      <span class="chip"><b>server.py</b> JSON lines 常驻进程</span>
+      <span class="chip"><b>chunking.py</b> 按句切块</span>
+      <span class="chip"><b>voice/</b> 中文女声 zf_001 · 004 · 017 · 027</span>
+      <span class="chip"><b>say.py / gen_multi.py</b> 开发脚本</span>
+    </div></div>
+    <div class="band"><div class="tag">bridge/</div><div class="body">
+      <span class="chip"><b>bridge.py</b> POST /v1/agent · 8788</span>
+      <span class="chip"><b>klina_mcp.py</b> MCP 工具</span>
+      <span class="chip"><b>visual_library.py</b> 派生索引 · klina.visual-project.v1</span>
+      <span class="chip"><b>schema/</b> khse.scene 1.0</span>
+      <span class="chip"><b>scene_plan / turn_workspace</b> 回合规划与工作区</span>
+    </div></div>
+  </div>
+
+  <h2>为什么模型常驻</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>常驻</h4>
+      <ul>
+        <li>模型只加载一次。</li>
+        <li>首句延迟可控。</li>
+        <li>合成崩溃不影响桌面端。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>契约同步</h4>
+      <ul>
+        <li>schema 放在代码目录，是 C++ 校验器的机器可读参考。</li>
+        <li>schema 由校验器使用，不进入 Agent 提示词。</li>
+        <li>场景校验是引擎内部能力，不作为 Agent 工具暴露。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Visual Project Library</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>派生，不是第二份仓库</h4>
+      <ul>
+        <li>事实源仍是 <code>KLINA_DISPLAY_ROOT</code> 下的 manifest 与作品文件。</li>
+        <li>SQLite 索引只由 <code>visual_library.py</code> 写入，删除后可重建。</li>
+        <li>索引失败不回滚已经原子发布成功的作品。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>跨模型边界</h4>
+      <ul>
+        <li><code>klina.visual-project.v1</code> 提供 search / get / recent / reindex 的稳定 JSON 契约。</li>
+        <li>MCP 只做参数适配；<code>visual_project_read_file</code> 交给守护进程。</li>
+        <li>读取只接受 manifest 列出的文件，并重新校验路径、符号链接、大小与 SHA-256。</li>
+      </ul>
+    </div>
+  </div>
+</main>
+</body>
+</html>

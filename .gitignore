@@ -1,0 +1,50 @@
+# Build trees (each build keeps its own directory)
+/build-*/
+/build/
+**/build/
+
+# Class-OpenGL is vendored as plain source files. Its own .git directory stays
+# local and must never become an embedded repository/gitlink in Klina.
+/class-opengl/.git/
+
+# macOS
+.DS_Store
+
+# Editor / clangd caches
+**/.cache/
+.idea/
+*.dSYM/
+
+# Python virtualenv and caches (Kokoro TTS)
+tts/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local scratch and run output
+/tmp/
+*.log
+
+# Local runtime state and secrets. Tokens must never be committed.
+*.token
+daemon.token
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+
+# Generated speech artifacts
+/tts/*.wav
+# Local voice samples (试听片段); the runtime selects tones by id, never by file.
+/tts/voice/
+
+# Machine-specific editor settings
+.vscode/
+
+# Local API keys
+*.key

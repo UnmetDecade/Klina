@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L3 工具与设备 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L3</div>
+  <h1>L3 工具与设备</h1>
+  <p class="lead">策略、注册、执行与设备适配；唯一产生副作用的层级。文字版见
+    <a href="tools-devices.md">tools-devices.md</a>。</p>
+
+  <h2>调用落地</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">ToolCall</span><span class="d">来自 L4</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">ToolRegistry</span><span class="d">按名查定义</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">PolicyEngine</span><span class="d">allow / ask / deny</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">ToolExecutor</span><span class="d">唯一副作用入口</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">处理器</span><span class="d">home.* 等</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Home</span><span class="d">模拟器 / HA</span></div>
+    </div>
+    <p class="caption">策略只看「声明 + Principal」，不解析参数语义，因此是数据驱动而非 if 分支。</p>
+  </div>
+
+  <h2>三个模块</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">tools</div><div class="body">
+      <span class="chip"><b>ToolRegistry</b> 注册与查找</span>
+      <span class="chip"><b>PolicyEngine</b> 三分支判定</span>
+      <span class="chip"><b>ToolExecutor</b> 调度执行</span>
+      <span class="chip"><b>ProcessDispatchCoordinator</b> 进程内串行</span>
+      <span class="chip"><b>McpClient</b> 外部工具同权同审</span>
+    </div></div>
+    <div class="band"><div class="tag">home</div><div class="body">
+      <span class="chip"><b>Home</b> 设备抽象</span>
+      <span class="chip"><b>SimulatorAdapter</b> 确定性模拟</span>
+      <span class="chip"><b>HomeAssistantAdapter</b> 真实设备</span>
+      <span class="chip"><b>HomeAssistantMapping</b> 实体映射</span>
+      <span class="chip"><b>HomeEventNormalizer</b> 事件归一</span>
+      <span class="chip"><b>Http / WebSocket</b> 底层传输</span>
+    </div></div>
+    <div class="band"><div class="tag">home_tools</div><div class="body">
+      <span class="chip"><b>HomeTools</b> home.* 薄封装</span>
+      <span class="chip">参数校验 + 调用 Home</span>
+      <span class="chip">业务判断留在策略层</span>
+    </div></div>
+  </div>
+
+  <h2>不变量</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>唯一入口</h4>
+      <ul>
+        <li>只有 <code>ToolExecutor</code> 产生副作用。</li>
+        <li>拒绝返回诊断，不返回假成功。</li>
+        <li>外部 MCP 工具无免检通道。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>一套逻辑</h4>
+      <ul>
+        <li>模拟器与 HA 实现同一 <code>Home</code> 接口。</li>
+        <li>HA 字段差异止步于映射层。</li>
+        <li>策略改动不需要改调用点。</li>
+      </ul>
+    </div>
+  </div>
+</main>
+</body>
+</html>

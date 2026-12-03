@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>com.klina.speech-helper</string>
+  <key>CFBundleName</key>
+  <string>Klina Speech Helper</string>
+  <key>CFBundleDisplayName</key>
+  <string>Klina Speech Helper</string>
+  <key>CFBundleExecutable</key>
+  <string>klina_speech_helper</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Klina uses the microphone to hear your voice commands.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Klina transcribes your voice on this Mac to run commands.</string>
+</dict>
+</plist>

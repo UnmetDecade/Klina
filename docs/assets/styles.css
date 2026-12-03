@@ -1,0 +1,186 @@
+/* Klina 架构文档共用样式：不依赖外部资源，离线与 GitHub Pages 一致。 */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7fb;
+  --panel: #ffffff;
+  --ink: #1a1d24;
+  --muted: #5b6474;
+  --line: #d7dce6;
+  --accent: #2f6bff;
+  --accent-soft: #e8efff;
+  --warm: #ff8a3d;
+  --warm-soft: #fff1e6;
+  --ok: #1f9d63;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1119;
+    --panel: #141a24;
+    --ink: #e8edf6;
+    --muted: #9aa6b8;
+    --line: #26303f;
+    --accent: #6f9bff;
+    --accent-soft: #17233c;
+    --warm: #ffab6b;
+    --warm-soft: #2a1d12;
+    --ok: #46c98a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.65 -apple-system, "PingFang SC", "Hiragino Sans GB",
+        "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+main {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 32px 24px 72px;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 30px; line-height: 1.25; margin: 8px 0 4px; }
+h2 { font-size: 21px; margin: 36px 0 10px; }
+h3 { font-size: 17px; margin: 24px 0 8px; }
+p, li { color: var(--ink); }
+.lead { color: var(--muted); font-size: 16px; margin: 0 0 8px; }
+.crumb { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+.crumb a { color: var(--muted); }
+code, pre { font-family: var(--mono); font-size: 13px; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+pre {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  overflow-x: auto;
+}
+pre code { background: none; padding: 0; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0 18px;
+  font-size: 14px;
+}
+th, td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+th { color: var(--muted); font-weight: 600; }
+
+/* ---------- 图 ---------- */
+.diagram {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+  margin: 18px 0 8px;
+  overflow-x: auto;
+}
+.caption { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+
+.stack { display: flex; flex-direction: column; gap: 8px; min-width: 640px; }
+.band {
+  display: grid;
+  grid-template-columns: 128px 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
+.band > .tag {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: .02em;
+}
+.band.warm > .tag { background: var(--warm-soft); color: var(--warm); }
+.band > .body {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.chip {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.chip b { color: var(--ink); font-weight: 600; }
+
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 640px;
+}
+.node {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 9px 12px;
+  min-width: 132px;
+  max-width: 220px;
+}
+.node .k { font-weight: 600; font-size: 13.5px; display: block; }
+.node .d { color: var(--muted); font-size: 12px; display: block; margin-top: 2px; }
+.node.hi { border-color: var(--accent); background: var(--accent-soft); }
+.node.warm { border-color: var(--warm); background: var(--warm-soft); }
+.arrow {
+  align-self: center;
+  color: var(--muted);
+  font-size: 15px;
+  padding: 0 2px;
+}
+.cols { display: flex; gap: 14px; flex-wrap: wrap; min-width: 640px; }
+.col {
+  flex: 1 1 220px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.col h4 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.col ul { margin: 0; padding-left: 18px; font-size: 13px; }
+.col li { margin: 3px 0; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; margin: 18px 0; }
+.card {
+  display: block;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.card:hover { border-color: var(--accent); text-decoration: none; }
+.card .n { color: var(--muted); font-size: 12px; letter-spacing: .04em; }
+.card .t { font-weight: 600; margin: 2px 0 4px; }
+.card .s { color: var(--muted); font-size: 13px; }
+.card .links { margin-top: 8px; font-size: 12.5px; }
+.card .links a { margin-right: 10px; }
+
+.note {
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  padding: 10px 14px;
+  border-radius: 0 8px 8px 0;
+  color: var(--muted);
+  font-size: 14px;
+  margin: 16px 0;
+}
+footer { color: var(--muted); font-size: 13px; margin-top: 48px; }

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L1 基础与领域 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L1</div>
+  <h1>L1 基础与领域</h1>
+  <p class="lead">公共类型、纯领域契约与凭据存取。零依赖，全仓库可用。文字版见
+    <a href="foundation.md">foundation.md</a>。</p>
+
+  <h2>结构</h2>
+  <div class="diagram">
+    <div class="stack">
+      <div class="band"><div class="tag">common</div><div class="body">
+        <span class="chip"><b>Result / Error</b> 统一返回</span>
+        <span class="chip"><b>Json</b> 值模型</span>
+        <span class="chip"><b>StrongId</b> 强类型 ID</span>
+        <span class="chip"><b>Time</b> 时钟</span>
+        <span class="chip"><b>Log</b> 日志</span>
+        <span class="chip"><b>Uuid / Utf8</b> 标识与编码</span>
+      </div></div>
+      <div class="band"><div class="tag">domain</div><div class="body">
+        <span class="chip"><b>Principal</b> 请求者</span>
+        <span class="chip"><b>ToolDefinition / ToolCall / ToolResult</b> 工具语言</span>
+        <span class="chip"><b>Risk</b> 声明式风险</span>
+        <span class="chip"><b>Agent / AgentTask</b> 代理契约</span>
+        <span class="chip"><b>Conversation / Memory</b> 会话与记忆</span>
+        <span class="chip"><b>events</b> 领域事件</span>
+      </div></div>
+      <div class="band"><div class="tag">credentials</div><div class="body">
+        <span class="chip"><b>MacKeychain</b> 正常路径</span>
+        <span class="chip"><b>File</b> 无钥匙串环境</span>
+        <span class="chip"><b>Unavailable</b> 明确禁用</span>
+      </div></div>
+    </div>
+    <p class="caption">自上而下是模块，不是调用顺序；三者互不依赖，只依赖 C++ 标准库。</p>
+  </div>
+
+  <h2>关键约束</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>纯数据</h4>
+      <ul>
+        <li><code>domain</code> 头文件不出现文件、socket、HTTP。</li>
+        <li>没有业务流程，只有结构体、枚举与契约。</li>
+        <li>守护进程 / 桌面端 / 控制台共享同一套类型。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>失败显式化</h4>
+      <ul>
+        <li>跨模块返回 <code>Result</code>，不抛异常。</li>
+        <li>诊断文本随失败返回，不被吞掉。</li>
+        <li>强类型 ID 阻止参数串用。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>工具三段式</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">ToolDefinition</span><span class="d">名字 · schema · 风险 · 能力</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">ToolCall</span><span class="d">参数 · 发起者</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">ToolResult</span><span class="d">结果 · 错误 · 副作用</span></div>
+    </div>
+    <p class="caption">L4 只说这三样；L3 只执行这三样；桌面端既不构造也不执行。</p>
+  </div>
+</main>
+</body>
+</html>

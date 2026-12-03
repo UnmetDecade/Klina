@@ -1,0 +1,15 @@
+# Kokoro 中文语音运行时（Python 3.12，macOS）
+#
+# 安装：
+#   python3.12 -m venv tts/.venv
+#   tts/.venv/bin/python -m pip install --upgrade pip
+#   tts/.venv/bin/python -m pip install -r tts/requirements.txt
+#
+# 版本取自 2026-12-03 的实际运行环境。kokoro 默认只带英文音素依赖，
+# 中文需要额外的 misaki[zh]。
+kokoro==0.9.4
+misaki[zh]==0.9.4
+numpy==2.5.5
+soundfile==0.14.0
+torch==2.15.0
+transformers==5.24.0

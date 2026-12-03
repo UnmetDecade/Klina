@@ -1,0 +1,35 @@
+CC0 1.0 Universal (CC0-1.0)
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+The 22 PNG files in this directory come from two Screaming Brain Studios
+packs:
+
+  * Synthetic Texture Pack (256x256 ZIP), 22 curated files
+    <https://opengameart.org/content/synthetic-texture-pack>
+  * Texture Grid Pack (ZIP), 6 curated files
+    <https://opengameart.org/content/texture-grid-pack>
+
+Both source packages ship a License.txt with the same statement:
+
+    All Screaming Brain Studios assets have been released under the
+    CC0/Public Domain License. You are free to use these assets in any and
+    all projects, commercial or non-commercial, with no restrictions, and
+    can be released with or without credit.
+
+    --------------------------------------------------
+    CC0 1.0 Universal (CC0 1.0)
+    Public Domain
+    https://creativecommons.org/publicdomain/zero/1.0/
+    --------------------------------------------------
+
+The native 256x256 PNGs were copied byte-for-byte by
+assistant/tools/texture_library/build_library.py. Naming, category and use
+metadata are recorded in manifest.json.
+
+To the extent possible under law, Screaming Brain Studios has waived all
+copyright and related or neighboring rights to this work. The work is
+published from the source URLs recorded in SOURCES.md and is provided
+without any warranty.
+
+You should have received a copy of the CC0 legal code along with this work.
+If not, see https://creativecommons.org/publicdomain/zero/1.0/legalcode

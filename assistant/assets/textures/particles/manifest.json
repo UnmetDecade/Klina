@@ -1,0 +1,24 @@
+{
+  "pack": "particles",
+  "title": "Kenney Particle Pack sky sprites (3-cell atlas)",
+  "license": "CC0-1.0",
+  "license_file": "LICENSE.txt",
+  "source": "https://github.com/Calinou/kenney-particle-pack/tree/ab7086639ee73be31abd87feb21bf1402d4e8144/addons/kenney_particle_pack",
+  "original_page": "https://kenney.nl/assets/particle-pack",
+  "author": "Kenney (www.kenney.nl)",
+  "version": "1.1",
+  "retrieved": "2026-11-26",
+  "notes": "star_06, star_09 and light_01 packed side by side into 3 x 512 px cells. The ambient renderer samples this atlas through particles:star_atlas; the vertex carries the cell index. Alpha is the sprite mask, so the hologram theme still tints every mote.",
+  "textures": [
+    {
+      "name": "star_atlas",
+      "file": "star_atlas.png",
+      "sha256": "17fbe37eba7bcbe5571d94fb084b2682bfbdb7efc3487073f2d4cadee5685d55",
+      "bytes": 244625,
+      "width": 1536,
+      "height": 512,
+      "cells": 3,
+      "cell_size": 512
+    }
+  ]
+}

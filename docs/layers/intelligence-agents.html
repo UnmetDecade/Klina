@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L4 智能与代理 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L4</div>
+  <h1>L4 智能与代理</h1>
+  <p class="lead">选大脑、组织上下文、产出台词与动作。文字版见
+    <a href="intelligence-agents.md">intelligence-agents.md</a>。</p>
+
+  <h2>引擎结构</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node hi"><span class="k">AssistantEngine</span><span class="d">装配与编排</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">LLM</span><span class="d">抽象接口</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">LocalLLM</span><span class="d">本机模型</span></div>
+      <div class="arrow">/</div>
+      <div class="node"><span class="k">RemoteLLM</span><span class="d">HttpTransport</span></div>
+    </div>
+    <div class="flow" style="margin-top:10px">
+      <div class="node"><span class="k">AssistantConfig</span><span class="d">模型 · 超时 · 并发</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Planning</span><span class="d">拆解步骤</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Conversation</span><span class="d">本轮上下文</span></div>
+    </div>
+    <p class="caption">换模型是改配置，不是改代码；引擎只面对 <code>LLM</code> 接口。</p>
+  </div>
+
+  <h2>思考的产物</h2>
+  <div class="cards">
+    <div class="card"><div class="n">1</div><div class="t">台词</div><div class="s">说给用户听的话，按句交给 TTS。</div></div>
+    <div class="card"><div class="n">2</div><div class="t">场景</div><div class="s">一份 <code>khse.scene</code> 1.0 文档，交给渲染。</div></div>
+    <div class="card"><div class="n">3</div><div class="t">动作</div><div class="s">零个或多个 <code>ToolCall</code>，交给策略。</div></div>
+    <div class="card"><div class="n">4</div><div class="t">诊断</div><div class="s">场景或动作不合法时说明原因。</div></div>
+  </div>
+
+  <h2>外部代理</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">agents</div><div class="body">
+      <span class="chip"><b>ExternalAgent</b> 委托一次任务</span>
+      <span class="chip"><b>AgentRuntime</b> 生命周期与队列</span>
+      <span class="chip"><b>Automation</b> 周期 / 事件触发</span>
+      <span class="chip"><b>Agents</b> 注册表</span>
+    </div></div>
+  </div>
+  <div class="note">外部代理想动设备，同样要产出 <code>ToolCall</code> 并经守护进程执行；
+    没有第二条通道。</div>
+</main>
+</body>
+</html>

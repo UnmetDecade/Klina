@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L6 守护进程与控制台 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L6</div>
+  <h1>L6 守护进程与控制台</h1>
+  <p class="lead">执行宿主与本地网页视图。文字版见
+    <a href="daemon-console.md">daemon-console.md</a>。</p>
+
+  <h2>启动顺序</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">RuntimePaths</span><span class="d">路径与令牌</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">storage</span><span class="d">迁移失败即退出</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">security</span><span class="d">急停 / 审计</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">tools / home</span><span class="d">注册</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">intelligence / agents</span><span class="d">装配大脑</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">BridgeSupervisor</span><span class="d">桥接生命周期</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">DaemonIpcHandler</span><span class="d">开始监听</span></div>
+    </div>
+    <p class="caption">数据库没就绪就不监听套接字：宁可不起，不可错起。</p>
+  </div>
+
+  <h2>两个进程</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>klina_daemon_host</h4>
+      <ul>
+        <li><code>daemon.sock</code>：完整回合。</li>
+        <li><code>agent-device.sock</code>：短链设备操作。</li>
+        <li><code>AssistantBackends</code>：本地 / 远程 / 外部。</li>
+        <li><code>BridgeSupervisor</code>：拉起并监督桥接。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>klina_console_host</h4>
+      <ul>
+        <li>只监听本机回环。</li>
+        <li>会话、调用、审计、记忆、设备状态查询。</li>
+        <li>受控操作仍走守护进程执行器。</li>
+        <li>视觉索引 / 静态资源 / 知识卡 / 显示状态只读投影；WAL 共享内存缺失时
+          用 <code>query_only</code> 句柄重建一次 <code>-shm</code>。</li>
+        <li>视觉归档 / 回收站 / 恢复经 <code>VisualProjectLifecycle</code> IPC
+          交给 <code>VisualProjectLibrary</code>；只改索引元数据，不动作品文件，
+          没有永久删除。</li>
+        <li>“回答结束后”模式（标准待机 / 自由探索）写入配置簿，桌面端回执 revision。</li>
+        <li><code>DaemonLauncher</code> 可按需拉起守护进程。</li>
+        <li>Test Center 数据接口 <code>GET /api/tests</code> 只读列出
+          <code>$KLINA_RUNTIME_DIR/test-reports/</code>；“测试中心”页展示报告与
+          详情抽屉，Console 不执行测试。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="note">控制台不是第二条执行路径：设备写入仍经过 <code>ToolExecutor</code>、
+    <code>WriteGate</code> 与审计。配置簿与视觉生命周期不是设备写入，分别走配置簿
+    与类型化 IPC；视觉生命周期只写索引元数据和操作审计，不触碰作品文件。</div>
+</main>
+</body>
+</html>

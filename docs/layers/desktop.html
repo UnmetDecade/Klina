@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L7 桌面呈现 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L7</div>
+  <h1>L7 桌面呈现</h1>
+  <p class="lead">窗口、回合状态机、语音输入与播放、本地技能、诚实性判定。文字版见
+    <a href="desktop.md">desktop.md</a>。</p>
+
+  <h2>进程内结构</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node hi"><span class="k">speech_helper</span><span class="d">唤醒 · VAD · ASR</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">VoicePerception</span><span class="d">VoiceEvent</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">InteractionSession</span><span class="d">状态机</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">TurnService</span><span class="d">回合</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">IAssistantClient</span><span class="d">守护进程 / 进程内</span></div>
+    </div>
+    <div class="flow" style="margin-top:10px">
+      <div class="node"><span class="k">KokoroSynthesizer</span><span class="d">tts/server.py</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">AudioPlayer</span><span class="d">顺序播 · 可打断</span></div>
+      <div class="arrow">＋</div>
+      <div class="node"><span class="k">ReplyHonesty</span><span class="d">答案与事实一致</span></div>
+      <div class="arrow">＋</div>
+      <div class="node"><span class="k">SkillRouter</span><span class="d">本地技能</span></div>
+    </div>
+    <p class="caption">桌面端只依赖 <code>IAssistantClient</code>；有副作用的技能仍产出 <code>ToolCall</code>。</p>
+  </div>
+
+  <h2>回合状态机</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">待机</span><span class="d">等待唤醒</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">听</span><span class="d">VAD 决定结束</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">思考</span><span class="d">等首句</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">说</span><span class="d">边播边等场景</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">探索</span><span class="d">保留场景 · 鼠标/WASD</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">待机</span><span class="d">标准模式 2 s 追问后 / 探索 300 s 无操作</span></div>
+    </div>
+    <p class="caption">拿到首句就开口，不等整段场景；任意状态可打断并回到「听」。
+      自由探索只在 Console 选中且场景已安装时发生，无场景仍回标准待机。</p>
+  </div>
+
+  <h2>作品运行时</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">Prepare</span><span class="d">隐藏加载候选</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">Activate</span><span class="d">首帧门通过才替换</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Retire</span><span class="d">旧实例退场</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Dispose</span><span class="d">释放后端与字节</span></div>
+      <div class="arrow">↺</div>
+      <div class="node warm"><span class="k">Failed / Reloaded</span><span class="d">崩溃至多重载 1 次</span></div>
+    </div>
+    <p class="caption"><code>klina_display</code> 不依赖 WebKit；<code>klina_display_web</code>
+      只在 macOS 构建并被 UI 私有链接。生命周期事件有界排空到
+      <code>display-lifecycle.jsonl</code>。</p>
+  </div>
+  <div class="note">目标环境验收：<code>display_cycle</code> 执行 10 次预热加 100 次
+    加载/显示/销毁循环。2026-12-02 Apple M4 实测 RSS 增长 2,785,280 B（约 2.66 MiB），结束时实例、后端、
+    前台窗口、制品字节与 staging 均为 0，110 次生命周期事件配平。WKWebView 没有
+    公开的 GPU 实时上下文计数，WebGL 分配标为未测量，不冒充已验证。</div>
+
+  <h2>目录</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">app</div><div class="body">
+      <span class="chip"><b>AssistantApp</b> 生命周期</span>
+      <span class="chip"><b>AssistantWindow</b> 窗口与视图</span>
+      <span class="chip"><b>AssistantState</b> UI 状态</span>
+      <span class="chip"><b>InteractionSession</b> 状态机</span>
+      <span class="chip"><b>TurnService</b> 回合</span>
+      <span class="chip"><b>DefaultAssistant</b> 装配</span>
+    </div></div>
+    <div class="band"><div class="tag">perception</div><div class="body">
+      <span class="chip"><b>MicrophoneVoice</b> 采集</span>
+      <span class="chip"><b>VoiceEvent</b> 事件</span>
+      <span class="chip"><b>VoicePerception</b> 归一</span>
+    </div></div>
+    <div class="band"><div class="tag">voice</div><div class="body">
+      <span class="chip"><b>SpeechSynthesizer</b> 接口</span>
+      <span class="chip"><b>KokoroSynthesizer</b> 主路径</span>
+      <span class="chip"><b>SaySynthesizer</b> 兜底</span>
+      <span class="chip"><b>AudioPlayer</b> 播放</span>
+    </div></div>
+    <div class="band"><div class="tag">skills / control</div><div class="body">
+      <span class="chip"><b>SkillRouter</b> 分派</span>
+      <span class="chip"><b>LightSkill / WeatherSkill</b> 只读呈现</span>
+      <span class="chip"><b>ToolLightSkill</b> 走 ToolCall</span>
+      <span class="chip"><b>DeviceSimulator / HomeController</b> 开发环境</span>
+    </div></div>
+  </div>
+
+  <div class="note">退路是合成引擎（Kokoro → <code>say</code>），不是画面协议；场景永远是
+    <code>khse.scene</code> 1.0。</div>
+</main>
+</body>
+</html>

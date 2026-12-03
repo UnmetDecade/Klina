@@ -1,0 +1,106 @@
+{
+  "pack": "kenney-space",
+  "title": "Kenney Space Kit (subset)",
+  "license": "CC0-1.0",
+  "license_file": "LICENSE.txt",
+  "source": "https://opengameart.org/content/space-kit",
+  "original_page": "https://kenney.nl/assets/space-kit",
+  "author": "Kenney (www.kenney.nl)",
+  "version": "1.0",
+  "retrieved": "2026-11-25",
+  "archive_sha256": "9b96df4925fffb1b460d6479766fb977b604d391a7d7f4f074beab1cc9104512",
+  "archive_bytes": 5297433,
+  "up_axis": "+Y",
+  "unit_scale": 1.0,
+  "notes": "Subset of 8 low-poly OBJ models used to validate the asset pipeline. Not yet wired into LoadMesh/AssetRegistry.",
+  "models": [
+    {
+      "name": "astronaut",
+      "file": "astronaut.obj",
+      "sha256": "a7c0eeb6df913209cca593e4f7bfb5d23d7ed783ce7eea989b45c1c23e33923c",
+      "vertices": 28,
+      "triangles": 60,
+      "bytes": 3710,
+      "bounds_min": [-2.4159, 0.0, -1.3],
+      "bounds_max": [2.4159, 5.2, 1.3],
+      "default_scale": 0.1923
+    },
+    {
+      "name": "console",
+      "file": "console.obj",
+      "sha256": "4d4abb225a83a80b55ed8aa4c81c170575518931944962ebd4daeff83d481f52",
+      "vertices": 18,
+      "triangles": 32,
+      "bytes": 1903,
+      "bounds_min": [-4.5592, 0.0, -0.1813],
+      "bounds_max": [0.0, 3.6, 2.0621],
+      "default_scale": 0.2193
+    },
+    {
+      "name": "meteorFull",
+      "file": "meteorFull.obj",
+      "sha256": "f6a482e3f4501ce253efae156c0b2a90a93a90415ea5b779dfdc4ab8fbfd259d",
+      "vertices": 100,
+      "triangles": 196,
+      "bytes": 15920,
+      "bounds_min": [-5.7735, -4.9, -5.5],
+      "bounds_max": [5.7735, 4.9, 5.5],
+      "default_scale": 0.0866
+    },
+    {
+      "name": "robot",
+      "file": "robot.obj",
+      "sha256": "e769a0479729cd30659a1ac70bdf43b1209d95fa9e2694e16f920ff425069134",
+      "vertices": 50,
+      "triangles": 100,
+      "bytes": 6343,
+      "bounds_min": [-1.0168, 0.0, -1.4],
+      "bounds_max": [1.0168, 1.4787, 1.1936],
+      "default_scale": 0.3856
+    },
+    {
+      "name": "satelliteDish",
+      "file": "satelliteDish.obj",
+      "sha256": "a4e97837e3371746bc6264462aa3be51940a3c2ebd54d47cd92197f1e1d23174",
+      "vertices": 74,
+      "triangles": 154,
+      "bytes": 7491,
+      "bounds_min": [-4.2899, 0.0, -4.5715],
+      "bounds_max": [4.2899, 6.8945, 1.6922],
+      "default_scale": 0.1166
+    },
+    {
+      "name": "satelliteDishAntenna",
+      "file": "satelliteDishAntenna.obj",
+      "sha256": "4f35fb804c75f9b9b74657786244a610592fb0e6f562520ab80ca088826dcb8e",
+      "vertices": 110,
+      "triangles": 222,
+      "bytes": 11975,
+      "bounds_min": [-4.2899, 0.0, -4.3842],
+      "bounds_max": [4.2899, 6.7072, 1.6922],
+      "default_scale": 0.1166
+    },
+    {
+      "name": "spaceCraft1",
+      "file": "spaceCraft1.obj",
+      "sha256": "bd23ad65b1766bbfab9f79f5f77317465639db725ba798f7a96c1e6712372353",
+      "vertices": 132,
+      "triangles": 296,
+      "bytes": 15091,
+      "bounds_min": [-9.875, -0.5, -9.6],
+      "bounds_max": [9.875, 4.25, 6.9],
+      "default_scale": 0.0506
+    },
+    {
+      "name": "station",
+      "file": "station.obj",
+      "sha256": "e4a976f48c1baa50457690f15b7074b02312df34128dbd5c2a960bd7f99bef4e",
+      "vertices": 76,
+      "triangles": 150,
+      "bytes": 9142,
+      "bounds_min": [-4.7, 0.0, 0.0],
+      "bounds_max": [0.0, 9.8, 4.9],
+      "default_scale": 0.102
+    }
+  ]
+}

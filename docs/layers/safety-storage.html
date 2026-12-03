@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L2 安全、记忆与存储 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L2</div>
+  <h1>L2 安全、记忆与存储</h1>
+  <p class="lead">能不能做、做过有没有留证、记忆存在哪里。文字版见
+    <a href="safety-storage.md">safety-storage.md</a>。</p>
+
+  <h2>写入链路</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">ToolCall</span><span class="d">来自 L4</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">PolicyEngine</span><span class="d">L3 声明式策略</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">WriteGate</span><span class="d">唯一放行点</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Approval</span><span class="d">高风险挂起</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">CommandPreparation</span><span class="d">可读命令描述</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">处理器</span><span class="d">真正写设备</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">Audit / Journal</span><span class="d">留证 · 可撤销</span></div>
+    </div>
+    <p class="caption"><code>WriteGate</code> 之后没有第二条旁路；拒绝同样写审计。</p>
+  </div>
+
+  <h2>三个模块</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">security</div><div class="body">
+      <span class="chip"><b>WriteGate</b> 放行</span>
+      <span class="chip"><b>Approval</b> 审批</span>
+      <span class="chip"><b>Audit</b> 安全流水</span>
+      <span class="chip"><b>CommandJournal</b> 可撤销命令</span>
+      <span class="chip"><b>EmergencyStop</b> 全局刹车</span>
+      <span class="chip"><b>PermissionRevocation</b> 收权</span>
+      <span class="chip"><b>DispatchCoordinator</b> 串行下发</span>
+      <span class="chip"><b>SagaRecoveryLedger</b> 补偿账本</span>
+    </div></div>
+    <div class="band"><div class="tag">memory</div><div class="body">
+      <span class="chip"><b>MemoryManager</b> 仅显式同意写入</span>
+      <span class="chip">带来源与时间</span>
+      <span class="chip">可查看可删除</span>
+      <span class="chip">凭据永不入库</span>
+    </div></div>
+    <div class="band"><div class="tag">storage</div><div class="body">
+      <span class="chip"><b>SqliteDatabase</b> 唯一打开点</span>
+      <span class="chip"><b>Migrations</b> 版本化迁移</span>
+      <span class="chip"><b>SqliteStores</b> 具体存储</span>
+    </div></div>
+  </div>
+
+  <h2>兜底机制</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>中断</h4>
+      <ul>
+        <li>急停置位后只允许读。</li>
+        <li>已排队写入不再下发。</li>
+        <li>收权无需重启进程。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>失败</h4>
+      <ul>
+        <li>saga 账本只补偿确定落地的步骤。</li>
+        <li>迁移只前进；版本超前则拒绝启动。</li>
+        <li>所有错误走 <code>Result</code> 返回。</li>
+      </ul>
+    </div>
+  </div>
+</main>
+</body>
+</html>

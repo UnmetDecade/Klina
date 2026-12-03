@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L5 协议与传输 · Klina</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L5</div>
+  <h1>L5 协议与传输</h1>
+  <p class="lead">信封、Unix 域套接字、客户端契约与重连。文字版见
+    <a href="transport.md">transport.md</a>。</p>
+
+  <h2>一次往返</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node"><span class="k">桌面端</span><span class="d">IAssistantClient</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">DaemonAssistantClient</span><span class="d">client_ipc</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">IpcClient</span><span class="d">daemon.sock + token</span></div>
+      <div class="arrow">⇄</div>
+      <div class="node"><span class="k">IpcServer</span><span class="d">守护进程侧</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">DaemonIpcHandler</span><span class="d">L6 处理</span></div>
+    </div>
+    <p class="caption">信封由 <code>protocol</code> 定义；路径由 <code>RuntimePaths</code> 决定；令牌不进日志与提示词。</p>
+  </div>
+
+  <h2>两个套接字</h2>
+  <div class="cards">
+    <div class="card"><div class="n">daemon.sock</div><div class="t">完整回合</div><div class="s">可能持续数十秒的对话与场景生成。</div></div>
+    <div class="card"><div class="n">agent-device.sock</div><div class="t">短链设备操作</div><div class="s">随时可用，不被长回合堵住。</div></div>
+    <div class="card"><div class="n">daemon.token</div><div class="t">访问令牌</div><div class="s">0600 权限，只在本机文件与内存。</div></div>
+  </div>
+
+  <h2>四个模块</h2>
+  <div class="stack">
+    <div class="band"><div class="tag">protocol</div><div class="body">
+      <span class="chip"><b>IpcProtocol</b> 信封 · ID · 类型 · 版本</span>
+      <span class="chip"><b>TaskProtocol</b> 回合消息</span>
+    </div></div>
+    <div class="band"><div class="tag">ipc</div><div class="body">
+      <span class="chip"><b>IpcServer</b> 监听与握手</span>
+      <span class="chip"><b>IpcClient</b> 连接与请求</span>
+      <span class="chip"><b>RuntimePaths</b> 唯一路径来源</span>
+    </div></div>
+    <div class="band"><div class="tag">client</div><div class="body">
+      <span class="chip"><b>IAssistantClient</b> 桌面端唯一接口</span>
+      <span class="chip"><b>ConnectionState</b> 状态机</span>
+      <span class="chip"><b>ClientEvents</b> 增量事件</span>
+      <span class="chip"><b>TaskSnapshot</b> 状态快照</span>
+    </div></div>
+    <div class="band"><div class="tag">client_ipc</div><div class="body">
+      <span class="chip"><b>DaemonAssistantClient</b> IPC 实现</span>
+    </div></div>
+  </div>
+
+  <h2>断线规则</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>重连</h4>
+      <ul>
+        <li>退避重试，状态可见。</li>
+        <li>重连后先拉快照再收事件。</li>
+        <li>令牌失效停止重连并报告。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>不重放</h4>
+      <ul>
+        <li>不静默重发已提交回合。</li>
+        <li>未确认回合明确失败。</li>
+        <li>版本不匹配直接拒绝。</li>
+      </ul>
+    </div>
+  </div>
+</main>
+</body>
+</html>

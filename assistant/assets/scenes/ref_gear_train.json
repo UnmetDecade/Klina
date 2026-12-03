@@ -1,0 +1,132 @@
+{
+  "schema": "khse.scene",
+  "version": "1.0",
+  "scene": {
+    "id": "ref.gear_train",
+    "title": "三级齿轮传动",
+    "domain": "mechanics.gear_train",
+    "duration": 10.0,
+    "loop": true
+  },
+  "environment": {
+    "background": {
+      "mode": "gradient",
+      "top_color": "#04090B",
+      "bottom_color": "#081713",
+      "glow_color": "#2FD6A8",
+      "glow_x": 0.5,
+      "glow_y": 0.56,
+      "glow_size": 0.44,
+      "glow_strength": 0.06,
+      "stars": 0.08,
+      "nebula": 0.05,
+      "vignette": 0.5
+    }
+  },
+  "visual_style": {
+    "primary_color": "#9FC8D8",
+    "secondary_color": "#234A46",
+    "accent_color": "#FFD79A",
+    "glow_intensity": 0.3,
+    "bloom": 1.0,
+    "preset": "custom"
+  },
+  "lighting": {
+    "key_direction": [-0.65, 0.72, 0.45],
+    "key_color": "#FFF0D2",
+    "intensity": 1.05,
+    "ambient": 0.8,
+    "fill": 1.35
+  },
+  "camera": {
+    "auto_frame": true,
+    "frame_margin": 1.4,
+    "shots": [
+      {
+        "id": "overview",
+        "preset": "three_quarter",
+        "position": [3.0, 2.2, 4.2],
+        "target": [0.0, 0.85, 0.0],
+        "start": 0,
+        "end": 5.2
+      },
+      {
+        "id": "mesh",
+        "preset": "close_up",
+        "position": [0.9, 1.35, 2.2],
+        "target": [-0.25, 0.85, 0.0],
+        "start": 5.2,
+        "end": 10.0
+      }
+    ]
+  },
+  "objects": [
+    {"id": "train", "type": "group", "semantic_role": "mechanism"},
+    {
+      "id": "back_plate",
+      "type": "primitive",
+      "parent": "train",
+      "geometry": {"primitive": "box", "params": {"width": 3.3, "height": 2.0, "depth": 0.06}},
+      "transform": {"translation": [0.0, 0.9, -0.5]},
+      "semantic_role": "base_plate",
+      "color": "#1B3B36",
+      "appearance": {"mode": "transparent_surface", "opacity": 0.35}
+    },
+    {"id": "drive_joint", "type": "joint", "parent": "train",
+     "transform": {"translation": [-1.05, 0.9, 0]},
+     "joint": {"type": "revolute", "axis": [0, 0, 1], "limits": [0, 0]},
+     "semantic_role": "drive_joint"},
+    {"id": "drive_gear", "type": "mesh", "parent": "drive_joint",
+     "geometry": {"procedural": "machine.gear", "params": {"radius": 0.72, "teeth": 24, "thickness": 0.14}},
+     "semantic_role": "drive_gear",
+     "color": "#FFC978",
+     "appearance": {"mode": "surface_with_edges", "opacity": 0.8}},
+    {"id": "idler_joint", "type": "joint", "parent": "train",
+     "transform": {"translation": [0.18, 0.34, 0]},
+     "joint": {"type": "revolute", "axis": [0, 0, 1], "limits": [0, 0]},
+     "semantic_role": "idler_joint"},
+    {"id": "idler_gear", "type": "mesh", "parent": "idler_joint",
+     "geometry": {"procedural": "machine.gear", "params": {"radius": 0.48, "teeth": 16, "thickness": 0.14}},
+     "semantic_role": "idler_gear",
+     "appearance": {"mode": "surface_with_edges", "opacity": 0.78}},
+    {"id": "output_joint", "type": "joint", "parent": "train",
+     "transform": {"translation": [1.02, 0.98, 0]},
+     "joint": {"type": "revolute", "axis": [0, 0, 1], "limits": [0, 0]},
+     "semantic_role": "output_joint"},
+    {"id": "output_gear", "type": "mesh", "parent": "output_joint",
+     "geometry": {"procedural": "machine.gear", "params": {"radius": 0.36, "teeth": 12, "thickness": 0.14}},
+     "semantic_role": "output_gear",
+     "color": "#7FF0D0",
+     "appearance": {"mode": "surface_with_edges", "opacity": 0.82}},
+    {"id": "drive_shaft", "type": "primitive", "parent": "train",
+     "geometry": {"primitive": "cylinder", "params": {"radius": 0.075, "height": 0.42}},
+     "transform": {"translation": [-1.05, 0.9, 0.12], "rotation_euler_deg": [90, 0, 0]},
+     "color": "#D9EEF4"},
+    {"id": "idler_shaft", "type": "primitive", "parent": "train",
+     "geometry": {"primitive": "cylinder", "params": {"radius": 0.06, "height": 0.4}},
+     "transform": {"translation": [0.18, 0.34, 0.12], "rotation_euler_deg": [90, 0, 0]},
+     "color": "#D9EEF4"},
+    {"id": "output_shaft", "type": "primitive", "parent": "train",
+     "geometry": {"primitive": "cylinder", "params": {"radius": 0.06, "height": 0.48}},
+     "transform": {"translation": [1.02, 0.98, 0.12], "rotation_euler_deg": [90, 0, 0]},
+     "color": "#D9EEF4"},
+    {"id": "torque_arrow", "type": "mesh", "parent": "train",
+     "geometry": {"procedural": "aircraft.arrow", "params": {"length": 0.9, "shaft_radius": 0.035, "head_radius": 0.1, "head_length": 0.16}},
+     "transform": {"translation": [-1.9, 1.62, 0.1], "rotation_euler_deg": [0, 0, 90]},
+     "color": "#FFBF66",
+     "appearance": {"mode": "transparent_surface", "opacity": 0.5}}
+  ],
+  "animations": [
+    {"id": "drive_spin", "target": "drive_joint", "property": "joint_angle_deg", "loop": true,
+     "keyframes": [{"t": 0, "value": 0}, {"t": 10, "value": 360}]},
+    {"id": "idler_spin", "target": "idler_joint", "property": "joint_angle_deg", "loop": true,
+     "keyframes": [{"t": 0, "value": 0}, {"t": 10, "value": -540}]},
+    {"id": "output_spin", "target": "output_joint", "property": "joint_angle_deg", "loop": true,
+     "keyframes": [{"t": 0, "value": 0}, {"t": 10, "value": 720}]}
+  ],
+  "annotations": [
+    {"id": "drive_label", "text": "24 齿主动轮", "anchor": {"object": "drive_gear", "offset": [0, 0.75, 0]}, "type": "component_label", "priority": 7},
+    {"id": "idler_label", "text": "16 齿惰轮 · 换向", "anchor": {"object": "idler_gear", "offset": [0, -0.62, 0]}, "type": "component_label", "priority": 6},
+    {"id": "output_label", "text": "12 齿输出 · 2 倍速", "anchor": {"object": "output_gear", "offset": [0, 0.62, 0]}, "type": "component_label", "priority": 6}
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "pack": "icons",
+  "title": "Klina procedural symbol set",
+  "license": "CC0-1.0",
+  "license_file": "LICENSE.txt",
+  "source": "Project-generated SVG-style vector glyphs; no third-party icon files",
+  "author": "Klina project",
+  "version": "1.0",
+  "retrieved": "2026-11-25",
+  "notes": "Placeholder icon pipeline: icons are drawn procedurally by IconRenderer from line/sprite primitives, so the pack stays offline, tiny and license-clean. A future phase may replace entries with Material Symbols (Apache-2.0) PNGs without changing the pack:name contract.",
+  "icons": [
+    { "name": "home", "procedural": true },
+    { "name": "search", "procedural": true },
+    { "name": "settings", "procedural": true },
+    { "name": "wifi", "procedural": true },
+    { "name": "battery", "procedural": true },
+    { "name": "sun", "procedural": true },
+    { "name": "cloud", "procedural": true },
+    { "name": "warning", "procedural": true },
+    { "name": "check", "procedural": true },
+    { "name": "close", "procedural": true },
+    { "name": "play", "procedural": true },
+    { "name": "pause", "procedural": true },
+    { "name": "mic", "procedural": true },
+    { "name": "clock", "procedural": true },
+    { "name": "folder", "procedural": true },
+    { "name": "star", "procedural": true }
+  ]
+}

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klina 总架构</title>
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<main>
+  <div class="crumb"><a href="index.html">文档首页</a> / 总架构</div>
+  <h1>Klina 总架构</h1>
+  <p class="lead">三个进程、九层模块、一条执行路径、一个场景协议。文字版见
+    <a href="overview.md">overview.md</a>。</p>
+
+  <h2>1 分层总览</h2>
+  <div class="diagram">
+    <div class="stack">
+      <div class="band warm"><div class="tag">L7 桌面呈现</div><div class="body">
+        <span class="chip"><b>apps/assistant</b> 窗口 · 回合状态机 · 技能</span>
+        <span class="chip"><b>perception</b> 语音感知</span>
+        <span class="chip"><b>voice</b> Kokoro 合成 · 播放</span>
+        <span class="chip"><b>speech_helper</b> ASR .app</span>
+        <span class="chip"><b>control</b> 设备模拟</span>
+      </div></div>
+
+      <div class="band warm"><div class="tag">L8 场景与渲染</div><div class="body">
+        <span class="chip"><b>frontend/khse</b> 文档 · 校验 · 运行时 · 模板</span>
+        <span class="chip"><b>frontend/hologram</b> 实体/线框渲染 · 标注 · 调色</span>
+        <span class="chip"><b>class-opengl</b> 窗口 · 渲染器 · 着色器</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L5 协议与传输</div><div class="body">
+        <span class="chip"><b>protocol</b> 信封 · 任务协议</span>
+        <span class="chip"><b>ipc</b> UDS 服务/客户端 · 运行时路径</span>
+        <span class="chip"><b>client</b> 客户端契约 · 快照</span>
+        <span class="chip"><b>client_ipc</b> 守护进程客户端</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L6 守护进程与控制台</div><div class="body">
+        <span class="chip"><b>daemon</b> 服务 · IPC 处理 · 设备服务 · 大脑后端 · 桥接监管</span>
+        <span class="chip"><b>console</b> 本地网页 · 只读查询 · 受控操作 · 生命周期元数据</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L4 智能与代理</div><div class="body">
+        <span class="chip"><b>intelligence</b> 引擎 · 规划 · 本地/远程模型 · 提示词</span>
+        <span class="chip"><b>agents</b> 运行时 · 外部 Agent · 自动化</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L3 工具与设备</div><div class="body">
+        <span class="chip"><b>tools</b> 策略 · 注册表 · 执行器 · MCP 客户端</span>
+        <span class="chip"><b>home</b> 模拟器 · Home Assistant 适配</span>
+        <span class="chip"><b>home_tools</b> home.* 处理器</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L2 安全、记忆与存储</div><div class="body">
+        <span class="chip"><b>security</b> 写入门禁 · 审计 · 急停 · 撤销 · 命令日志</span>
+        <span class="chip"><b>memory</b> 显式同意记忆</span>
+        <span class="chip"><b>storage</b> SQLite 迁移与存储</span>
+      </div></div>
+
+      <div class="band"><div class="tag">L1 基础与领域</div><div class="body">
+        <span class="chip"><b>common</b> Result · Error · Json · 时间 · 日志 · ID</span>
+        <span class="chip"><b>domain</b> Principal · ToolCall · Agent · 事件</span>
+        <span class="chip"><b>credentials</b> 凭据存储（Keychain/文件/不可用）</span>
+      </div></div>
+
+      <div class="band warm"><div class="tag">L9 旁挂能力</div><div class="body">
+        <span class="chip"><b>tts/</b> Kokoro 常驻工作进程 · 分句 · 中文音色</span>
+        <span class="chip"><b>tools/claude_agent_bridge/</b> 大脑桥接 · MCP · 场景 schema</span>
+        <span class="chip"><b>knowledge/visual/</b> 创作方法卡 · craft_index / craft_read</span>
+      </div></div>
+    </div>
+    <p class="caption">依赖方向自上而下：L7 → L5 → L6 → L4 → L3 → L2 → L1；
+      L8 只被 L7 使用；L9 由 L7（TTS）与 L6（桥接）分别拉起。</p>
+  </div>
+
+  <h2>2 一次语音回合</h2>
+  <div class="diagram">
+    <div class="flow">
+      <div class="node hi"><span class="k">speech_helper</span><span class="d">唤醒 · VAD · 本地 ASR</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">MicrophoneVoice</span><span class="d">VoiceEvent</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">InteractionSession</span><span class="d">听/想/说/待机/探索</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">DaemonAssistantClient</span><span class="d">UDS + 令牌</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">daemon</span><span class="d">回合调度</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">AssistantEngine</span><span class="d">大脑 + 上下文</span></div>
+      <div class="arrow">→</div>
+      <div class="node warm"><span class="k">ToolExecutor</span><span class="d">策略 → 门禁 → 工具</span></div>
+    </div>
+    <div class="flow" style="margin-top:10px">
+      <div class="node warm"><span class="k">khse.scene 文档</span><span class="d">校验后编译</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">KhseAdapter</span><span class="d">场景提交</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">HologramRenderer</span><span class="d">实体/线框帧</span></div>
+      <div class="arrow">→</div>
+      <div class="node hi"><span class="k">屏幕</span><span class="d">答案与场景同屏</span></div>
+      <div class="arrow">＋</div>
+      <div class="node"><span class="k">KokoroSynthesizer</span><span class="d">分句 → WAV</span></div>
+      <div class="arrow">→</div>
+      <div class="node"><span class="k">AudioPlayer</span><span class="d">顺序播放</span></div>
+    </div>
+    <p class="caption">语音与展示并行：大脑先说要说的话；只有它选择 Klina 场景通道时才画场景。</p>
+  </div>
+
+  <h2>3 三条铁律</h2>
+  <div class="cols">
+    <div class="col">
+      <h4>唯一执行路径</h4>
+      <ul>
+        <li>设备写入只能经守护进程的 <code>ToolExecutor</code>。</li>
+        <li>桌面端与控制台都不直接执行设备操作。</li>
+        <li>每次调用都有审计、命令日志与撤销记录。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>唯一场景协议</h4>
+      <ul>
+        <li>走场景通道时，桌面端只接受 <code>khse.scene</code> 1.0。</li>
+        <li>文档由大脑自写；模板只作参考，不兜底。</li>
+        <li>拒绝即诊断，不退化成 2D 插画。</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h4>作品由 Agent 自建</h4>
+      <ul>
+        <li>外部大脑用 <code>display_publish</code> 发布自写 Web 作品。</li>
+        <li>也可自行回传场景文档，Klina 只校验与渲染。</li>
+        <li>不提供预置素材库、模型库或场景模板。</li>
+        <li>Visual Project Library 只索引正式发布的完整作品；索引可从
+          <code>display.manifest.json</code> 重建，<code>visual_project_*</code>
+          提供有界搜索、元数据、按需读取与派生。</li>
+        <li>归档 / 回收站 / 恢复只改索引元数据与操作审计，作品文件保留；
+          重建索引不会清除状态，Console 不提供永久删除。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>4 分层文档</h2>
+  <div class="cards">
+    <div class="card"><div class="n">L1</div><div class="t">基础与领域</div><div class="s">公共类型与纯领域契约。</div><div class="links"><a href="layers/foundation.md">md</a><a href="layers/foundation.html">html 图</a></div></div>
+    <div class="card"><div class="n">L2</div><div class="t">安全、记忆与存储</div><div class="s">门禁、审计、记忆与持久化。</div><div class="links"><a href="layers/safety-storage.md">md</a><a href="layers/safety-storage.html">html 图</a></div></div>
+    <div class="card"><div class="n">L3</div><div class="t">工具与设备</div><div class="s">策略、执行与设备适配。</div><div class="links"><a href="layers/tools-devices.md">md</a><a href="layers/tools-devices.html">html 图</a></div></div>
+    <div class="card"><div class="n">L4</div><div class="t">智能与代理</div><div class="s">大脑选择、规划与代理运行时。</div><div class="links"><a href="layers/intelligence-agents.md">md</a><a href="layers/intelligence-agents.html">html 图</a></div></div>
+    <div class="card"><div class="n">L5</div><div class="t">协议与传输</div><div class="s">信封、IPC、客户端与重连。</div><div class="links"><a href="layers/transport.md">md</a><a href="layers/transport.html">html 图</a></div></div>
+    <div class="card"><div class="n">L6</div><div class="t">守护进程与控制台</div><div class="s">执行宿主与网页视图。</div><div class="links"><a href="layers/daemon-console.md">md</a><a href="layers/daemon-console.html">html 图</a></div></div>
+    <div class="card"><div class="n">L7</div><div class="t">桌面呈现</div><div class="s">窗口、回合状态机与语音输入。</div><div class="links"><a href="layers/desktop.md">md</a><a href="layers/desktop.html">html 图</a></div></div>
+    <div class="card"><div class="n">L8</div><div class="t">场景与渲染</div><div class="s">场景文档运行时、场景光照与实体/线框混合渲染。</div><div class="links"><a href="layers/scene-render.md">md</a><a href="layers/scene-render.html">html 图</a></div></div>
+    <div class="card"><div class="n">L9</div><div class="t">语音合成与外部大脑</div><div class="s">Kokoro 工作进程与大脑桥接。</div><div class="links"><a href="layers/voice-bridge.md">md</a><a href="layers/voice-bridge.html">html 图</a></div></div>
+  </div>
+
+  <footer>Klina · 架构文档 · 2026-12-03</footer>
+</main>
+</body>
+</html>
