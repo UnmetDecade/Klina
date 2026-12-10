@@ -22,7 +22,7 @@ Klina 守护进程（大脑 = 远程模型 API）
                     └─ DeviceService → ToolExecutor → Policy → WriteGate → 设备
 
   └─ 返回 {"reply": "...", "rationale": "...", "calls": [],
-           "presentation": {...}?, "display": {...}?}
+           "display": {...}?}
        reply 就是执行结果；calls 固定为空，避免重复执行；
        display 是 display_publish 回显的 manifest（仅在成功发布时）
 ```
@@ -48,8 +48,8 @@ Klina 守护进程（大脑 = 远程模型 API）
 
 `bridge.py` 只通过 `--append-system-prompt` 注入一次执行器身份、权限、工具、
 实时数据和输出协议；每轮用户提示只包含 `<local_context>` 与
-`<user_request>`。送模链路不包含视觉创作手册 `presentation_prompt.txt` 或
-`SCENE_PLAN_INSTRUCTIONS`；提示词不规定场景结构、创作步骤或渲染框架。
+`<user_request>`。送模链路不包含场景文档创作手册或固定的创作步骤；提示词不
+规定作品结构、创作步骤或渲染框架。
 
 提示词把视觉列为默认表达方式：解释、教学、分析、数据与代码类请求应主动生成
 作品；寒暄、确认、简单设备操作和用户明确要求纯语音时豁免，判断不得只靠关键词。
@@ -202,9 +202,11 @@ MCP 服务器由本桥接随 `claude` 子进程注入。注册的工具包括：
 - 视觉检查：`visual_inspect`、`visual_crop`、`visual_info`，仅在
   `KLINA_VISUAL_HANDLES=1` 时注册。
 
-场景文档校验工具（`validate_scene`）随原生场景管线一起移除：`scene_preview`
-二进制已删除，桥接不再提供场景文档预览或截图。作品的呈现以发布回执与桌面端
-首帧证据为准。
+场景文档工具链随原生场景管线一起删除：`validate_scene`、`scene_patch`、
+`scene_edit`、`scene_convert`、`scene_capabilities` 及 `scene_plan.py`、
+`scene_converter/`、`scene_quality.py` 均已移除，`scene_preview` 二进制也已
+删除。桥接不再接收、校验或回传场景文档；作品的呈现只走 `display_publish` /
+`display_stage_*`，以发布回执与桌面端首帧证据为准。
 
 ### 视觉创作知识卡
 

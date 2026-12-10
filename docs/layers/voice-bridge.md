@@ -58,7 +58,7 @@ klina_assistant ──JSON line──▶ server.py（模型常驻内存）
 
 1. 接收一次回合请求（用户话 + 上下文 + 执行器与视觉策略系统提示）。
 2. 调用外部大脑。
-3. 返回「台词 + 场景文档 + 工具意图 + 诊断」。
+3. 返回「台词 + 发布回显 + 工具意图 + 诊断」。
 
 桥接**不执行**任何工具，也不直接渲染。它产出的 `ToolCall` 回到守护进程，走和本地
 大脑完全一样的策略与门禁。
@@ -83,11 +83,11 @@ klina_assistant ──JSON line──▶ server.py（模型常驻内存）
 | `craft_index` / `craft_read` | 只读列出与读取创作知识卡 |
 | `visual_inspect` / `visual_crop` / `visual_info` | 工作区图片的有界预览、局部裁切与元信息；仅在 `KLINA_VISUAL_HANDLES=1` 时注册 |
 
-场景与素材库工具（`scene_capabilities`、`validate_scene`、`scene_patch`、`scene_edit`、
-`scene_convert`、`asset_search`、`asset_discover`、`asset_import`、`asset_job`、
-`asset_sources`）不在 Agent 工具面中。守护进程仍会校验、渲染模型回传的场景文档，
-但这些是引擎内部能力，不作为 Agent 可调用工具；创作自由与素材选型交给大脑。
-`visual_project_*` 是已发布作品的检索与复用接口，不是旧素材库的替代名。
+场景文档与素材库工具（`scene_capabilities`、`validate_scene`、`scene_patch`、
+`scene_edit`、`scene_convert` 及 `asset_*`）已随原生场景管线删除；桥接与守护
+进程都不再接收、校验或渲染模型回传的场景文档。作品的呈现只走
+`display_publish` / `display_stage_*` 发布通道，创作自由与素材选型交给大脑。
+`visual_project_*` 是已发布作品的检索与复用接口。
 
 ### 5.1 Visual Project Library
 

@@ -28,7 +28,7 @@ class VisualPromptIdentityTest(unittest.TestCase):
             bridge.VISUAL_POLICY_TEXT.encode("utf-8")).hexdigest()
         self.assertEqual(bridge.VISUAL_PROMPT_SHA256, expected)
         self.assertEqual(bridge.VISUAL_PROMPT_VERSION,
-                         "klina.visual-prompt.v3")
+                         "klina.visual-prompt.v4")
         self.assertIn("<visual_runtime>", bridge.VISUAL_POLICY_TEXT)
         self.assertIn("viewport_css", bridge.VISUAL_POLICY_TEXT)
         self.assertNotIn("默认约 1280×720", bridge.VISUAL_POLICY_TEXT)

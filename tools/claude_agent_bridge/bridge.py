@@ -75,7 +75,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import budget_ledger
 import progress_aware_runner as progress_runner
-import scene_plan
 import turn_metrics
 import turn_workspace
 
@@ -218,7 +217,6 @@ MAX_RATIONALE = 1000
 MAX_URL = 2048
 MAX_MODEL = 200
 MAX_TOKEN = 4096
-MAX_PRESENTATION_BYTES = 64 * 1024
 MAX_DISPLAY_BYTES = 32 * 1024
 
 
@@ -298,9 +296,6 @@ DEVICE_TOOLS = [
     "mcp__klina__set_brightness",
     "mcp__klina__set_temperature",
     "mcp__klina__list_entities",
-    # The scene validator is read-only: it replays the presentation seam and
-    # reports findings, so it is safe under the narrower permission modes too.
-    "mcp__klina__validate_scene",
 ]
 
 EXECUTOR_ALIASES = {
@@ -436,8 +431,9 @@ DISPLAY_INSTRUCTIONS = """\
   为“显得高级”改变坐标比例。
 - 技术自主选择：技术由你根据任务、自身能力和当前可交付能力决定。Agent 发布链路
   接受 threejs、web、canvas、glb 四种 backend（web_bundle / svg_document /
-  glb_asset）；原生 KHSE 不由该链路发布。不要因历史项目沿用某技术；可组合或派生
-  项目库中的既有实现。形式无法交付时说明能力缺口，改用能保留核心信息的方案。
+  glb_asset）；桌面端不呈现场景文档，只呈现发布的作品。不要因历史项目沿用某技术；
+  可组合或派生项目库中的既有实现。形式无法交付时说明能力缺口，改用能保留核心
+  信息的方案。
 - 作品完整性：首次交付完整满足本次的核心内容、准确性和功能要求；完整性由用户需求
   决定，不由代码长度、场景规模、动画数量或技术复杂度决定。不得遗漏必要结构、数据、
   关系和用户要求的交互，也不得为显得“完整”而增加无关的 3D、材质、粒子或动画。
@@ -529,28 +525,28 @@ FULL_INSTRUCTIONS = EXECUTION_INSTRUCTIONS + "\n" + VISUAL_POLICY_TEXT
 # to the prompt that produced it without storing the prompt itself. Bump the
 # version only for a deliberate visual-contract change; an edited prompt
 # without a bump still changes the hash and is visible in the records.
-VISUAL_PROMPT_VERSION = "klina.visual-prompt.v3"
+VISUAL_PROMPT_VERSION = "klina.visual-prompt.v4"
 VISUAL_PROMPT_SHA256 = hashlib.sha256(
     VISUAL_POLICY_TEXT.encode("utf-8")
 ).hexdigest()
 
 
 class Busy(Exception):
-    """The bounded scene lane is full; the caller should retry, not queue."""
+    """The bounded agent lane is full; the caller should retry, not queue."""
 
 
 # A voice turn from one conversation must stay ordered, but unrelated
 # conversations used to block each other behind one global lock. Locks are now
 # per session (refcounted so the map cannot grow without bound), and the
-# expensive scene-capable runs share a small bounded pool instead of an
+# expensive full-agent runs share a small bounded pool instead of an
 # unbounded queue.
 _SESSION_LOCKS = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
-_SCENE_CONCURRENCY = max(1, int(os.environ.get(
-    "KLINA_SCENE_CONCURRENCY", "2")))
-_SCENE_QUEUE_TIMEOUT = float(os.environ.get(
-    "KLINA_SCENE_QUEUE_TIMEOUT", "20"))
-_SCENE_POOL = threading.BoundedSemaphore(_SCENE_CONCURRENCY)
+_AGENT_CONCURRENCY = max(1, int(os.environ.get(
+    "KLINA_AGENT_CONCURRENCY", "2")))
+_AGENT_QUEUE_TIMEOUT = float(os.environ.get(
+    "KLINA_AGENT_QUEUE_TIMEOUT", "20"))
+_AGENT_POOL = threading.BoundedSemaphore(_AGENT_CONCURRENCY)
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 
 
@@ -580,7 +576,7 @@ def release_session_lock(session, entry):
 
 
 def session_identity(headers, body):
-    """Session and turn identity for locking and scene handles.
+    """Session and turn identity for locking and turn workspaces.
 
     Klina sends these headers from the durable task; a direct curl without
     them keeps the old single-session behaviour. Values are always reduced to
@@ -836,7 +832,7 @@ def repair_json_text(text):
     Extended turn 21 emitted
       "entities":[{"name":"地球",...},"steps":[...]
     -- a key inside an array. A strict parser rejects the whole envelope, so
-    the spoken reply and the presentation were both lost. When a quoted key
+    the spoken reply was lost with it. When a quoted key
     appears while an array is open, close that array first; then close any
     brackets left open at the end. Only used after a strict parse fails.
     """
@@ -1946,7 +1942,7 @@ def _run_controller(arguments, env, workdir, timeout, trace, on_event,
     """
     turn_id = turn_id or "bridge-cli-{}".format(os.urandom(8).hex())
     # Cancellation fence: never spawn for a turn that was already cancelled
-    # while it queued for a session lock or a scene slot.
+    # while it queued for a session lock or an agent slot.
     if _cancel_requested(turn_id):
         raise TurnCancelled("turn cancelled before spawn")
     config = _runner_config(timeout)
@@ -2193,8 +2189,8 @@ def run_claude(prompt):
     return parse_json_text(str(document.get("result") or ""))
 
 
-def write_mcp_config(socket_path, daemon_token, scene_scope="",
-                     scene_dir="", workspace="", turn_id="", session_id=""):
+def write_mcp_config(socket_path, daemon_token, workspace="",
+                     turn_id="", session_id=""):
     directory = tempfile.mkdtemp(prefix="klina-claude-mcp-")
     os.chmod(directory, 0o700)
     path = os.path.join(directory, "mcp.json")
@@ -2219,12 +2215,6 @@ def write_mcp_config(socket_path, daemon_token, scene_scope="",
         # "unknown" rather than inventing a name.
         "KLINA_SOURCE_MODEL": MODEL,
     }
-    # A scene handle is only resolvable inside the request that created it.
-    # Both processes read the same private directory and compare the scope.
-    if scene_scope:
-        mcp_env["KLINA_SCENE_SCOPE"] = scene_scope
-    if scene_dir:
-        mcp_env["KLINA_SCENE_HANDLE_DIR"] = scene_dir
     # display_stage_import reads only inside this directory. The CLI runs with
     # cwd == workspace, so the agent's relative paths and the server's path
     # containment check refer to the same tree.
@@ -2317,9 +2307,8 @@ def read_display_publications(path):
     return publications[-2:]
 
 
-def run_full_agent(prompt, brain, timeout=None, scene_scope="",
-                   scene_dir="", workspace_scope="", workspace_session="",
-                   workspace_turn="", stream_sink=None):
+def run_full_agent(prompt, brain, timeout=None, workspace_scope="",
+                   workspace_session="", workspace_turn="", stream_sink=None):
     started = time.monotonic()
     document = None
     workspace = None
@@ -2363,7 +2352,7 @@ def run_full_agent(prompt, brain, timeout=None, scene_scope="",
         try:
             workspace = turn_workspace.create(
                 workspace_root(),
-                scope=workspace_scope or workspace_turn or scene_scope,
+                scope=workspace_scope or workspace_turn,
                 session_id=workspace_session,
                 turn_id=workspace_turn,
             )
@@ -2375,8 +2364,8 @@ def run_full_agent(prompt, brain, timeout=None, scene_scope="",
                 "[bridge] turn workspace unavailable: {}\n".format(error))
             workspace = None
         config_dir, config_path, audit_path = write_mcp_config(
-            brain["socket_path"], brain["daemon_token"], scene_scope,
-            scene_dir, workspace.path if workspace else "",
+            brain["socket_path"], brain["daemon_token"],
+            workspace.path if workspace else "",
             turn_id=workspace_turn, session_id=workspace_session
         )
         if stream_sink is not None:
@@ -2411,8 +2400,9 @@ def run_full_agent(prompt, brain, timeout=None, scene_scope="",
             lifecycle=stream_sink)
         # The device tool audit is a private per-turn side channel: the MCP
         # server writes one JSONL record per control call, and the desktop's
-        # fixed scenes read only that evidence. Without this merge a device
-        # turn reaches the desktop as prose alone and the scene has no facts.
+        # home-device stage reads only that evidence. Without this merge a
+        # device turn reaches the desktop as prose alone and the stage has no
+        # facts.
         audit = read_tool_audit(audit_path)
         if audit and isinstance(document, dict):
             document["_klina_audit"] = audit
@@ -2509,39 +2499,6 @@ def normalize_proposal(document):
     }
 
 
-def bounded_presentation(value):
-    """Keep only a KHSE document within the 64 KB transport budget.
-
-    Schema validity is not decided here: the desktop runs khse::Validate and
-    drops a rejected scene without substituting a template. The bridge only
-    refuses non-documents and obvious oversize, because the daemon silently
-    drops a presentation above the transport cap and an oversized one would
-    therefore never reach the stage.
-
-    The size is measured on compact JSON: that is the smallest form the model
-    can send, and the number validate_scene reports, so the tool and the
-    gate agree about the same document.
-    """
-    if not isinstance(value, dict):
-        return None
-    if value.get("schema") != "khse.scene":
-        sys.stderr.write(
-            "[bridge] presentation dropped: schema is not khse.scene\n")
-        return None
-    try:
-        serialized = json.dumps(
-            value, ensure_ascii=False, separators=(",", ":"))
-    except (TypeError, ValueError):
-        return None
-    size = len(serialized.encode("utf-8"))
-    if size > MAX_PRESENTATION_BYTES:
-        sys.stderr.write(
-            "[bridge] presentation dropped: {} bytes over {} byte transport "
-            "budget\n".format(size, MAX_PRESENTATION_BYTES))
-        return None
-    return value
-
-
 AUDIT_DEVICE_FIELDS = (
     "name", "kind", "area", "status", "state", "value", "unit", "tool",
 )
@@ -2593,7 +2550,8 @@ def contract_audit_live(value):
     """Keep only the closed live-data fields and require provenance.
 
     A reading without a source and a retrieval time is not evidence; it is
-    dropped so the scene shows NO DATA instead of an unbacked number.
+    dropped so the home-device stage shows NO DATA instead of an unbacked
+    number.
     """
     if isinstance(value, dict):
         value = [value]
@@ -2690,80 +2648,19 @@ def build_turn_display(envelope_display, publications, turn_id=""):
     return chosen
 
 
-def strip_envelope_prose(presentation):
-    """Drop envelope-only prose the model duplicated into the document.
-
-    reply and rationale belong to the outer answer envelope. KHSE rejects any
-    unknown top-level field, so duplicating them here would invalidate a scene
-    that is otherwise fine. Removing them is a deterministic normalization,
-    not an edit of the document's scene data.
-    """
-    if not isinstance(presentation, dict):
-        return presentation
-    if "reply" not in presentation and "rationale" not in presentation:
-        return presentation
-    return {
-        key: value for key, value in presentation.items()
-        if key not in ("reply", "rationale")
-    }
-
-
-def resolve_scene_reference(presentation, scope="", handle_directory=""):
-    """Resolve a presentation that names a scene_ref into the full document.
-
-    The brain may deliver the scene it built this turn by reference:
-    ``{"scene": {"scene_ref": "sc-..."}}`` (optionally with ``ops``) or the ref
-    as a bare string. Same-turn handles live in the request's private scene
-    directory, so the scope check in ``load_handle_record`` still applies.
-    A ref that cannot be resolved returns None instead of a guess.
-    """
-    reference = None
-    if isinstance(presentation, str):
-        reference = presentation.strip()
-    elif isinstance(presentation, dict):
-        scene_field = presentation.get("scene")
-        if isinstance(scene_field, dict):
-            reference = scene_field.get("scene_ref")
-        if not isinstance(reference, str):
-            reference = presentation.get("scene_ref")
-    if (not isinstance(reference, str)
-            or not reference.startswith(scene_plan.HANDLE_PREFIX)
-            or len(reference) > 64):
-        return presentation
-    try:
-        record = scene_plan.load_handle_record(
-            reference, scope=scope or None, directory=handle_directory or None)
-    except scene_plan.ScenePlanError as error:
-        sys.stderr.write("[bridge] scene_ref unresolved: {}\n".format(error))
-        return None
-    document = record.get("document")
-    if not isinstance(document, dict):
-        return None
-    ops = presentation.get("ops") if isinstance(presentation, dict) else None
-    if ops is not None:
-        try:
-            document = scene_plan.apply_ops(document, ops)
-        except scene_plan.ScenePlanError as error:
-            sys.stderr.write("[bridge] scene_ref ops failed: {}\n".format(error))
-            return None
-    return document
-
-
-def normalize_agent_result(document, scope="", handle_directory=""):
+def normalize_agent_result(document):
     """The full agent acted through MCP; never replay calls on top of that.
 
-    The executor may emit the scene document and the reply envelope as two
-    separate JSON objects separated by prose (or inside a fenced block). The
-    envelope supplies the spoken reply; the khse.scene object supplies the
-    presentation. Neither is allowed to leak into the other.
+    The executor may emit the reply envelope and other JSON objects as
+    separate blocks separated by prose (or inside a fenced block). The reply
+    envelope is the only speech source; nothing else may leak into it.
     """
     structured = document.get("structured_output")
     text = str(document.get("result") or "")
     objects = list(iter_json_objects(text))
     if not objects and text.lstrip().startswith("{"):
         # An unclosed array defeats the strict scan. Repair and retry so the
-        # envelope's reply and presentation survive instead of being read
-        # aloud as JSON.
+        # envelope's reply survives instead of being read aloud as JSON.
         try:
             repaired = json.loads(repair_json_text(text).strip())
         except ValueError:
@@ -2785,16 +2682,7 @@ def normalize_agent_result(document, scope="", handle_directory=""):
             if isinstance(value.get("reply"), str) and value["reply"].strip()
         ]
         envelope = envelopes[-1] if envelopes else None
-    # A scene document is recognized by its schema field, wherever the model
-    # put it: inside the envelope, or as its own top-level object after the
-    # reply.
-    documents = [
-        value for _, _, value in objects
-        if isinstance(value, dict) and value.get("schema") == "khse.scene"
-    ]
-    candidate = envelope
-    if candidate is None:
-        candidate = documents[-1] if documents else {}
+    candidate = envelope if envelope is not None else {}
     reply = candidate.get("reply")
     if not isinstance(reply, str) or not reply.strip():
         if envelope is None and objects:
@@ -2820,44 +2708,8 @@ def normalize_agent_result(document, scope="", handle_directory=""):
         "rationale": rationale[:MAX_RATIONALE],
         "calls": [],
     }
-    # Relay the scene document. A complete authored document is the only
-    # delivery path; there is no template plan to fall back to. A malformed
-    # document is dropped, so a failed scene never silently becomes some other
-    # scene.
-    presentation = candidate.get("presentation")
-    if not isinstance(presentation, dict) and documents:
-        presentation = documents[-1]
-    presentation = strip_envelope_prose(presentation)
-    presentation = resolve_scene_reference(presentation, scope=scope,
-                                           handle_directory=handle_directory)
-    if (isinstance(presentation, dict)
-            and presentation.get("schema") != scene_plan.SCHEMA_NAME):
-        presentation = None
-    full_diagnostics = []
-    if isinstance(presentation, dict):
-        full_diagnostics = scene_plan.validate_document(presentation)
-        if full_diagnostics:
-            # Report the field path, never the document: the bridge log may
-            # be shared and the document can contain user text.
-            for item in full_diagnostics[:4]:
-                sys.stderr.write("[bridge] presentation check: {} {}\n"
-                                 .format(item.get("path"),
-                                         item.get("message")))
-            sys.stderr.write(
-                "[bridge] presentation dropped: {} diagnostics\n"
-                .format(len(full_diagnostics)))
-            presentation = None
-        else:
-            sys.stderr.write(
-                "[bridge] presentation: full document bytes={}\n"
-                .format(scene_plan.document_bytes(presentation)))
-    presentation = bounded_presentation(presentation)
-    if presentation is not None:
-        result["presentation"] = presentation
-    # Turn evidence travels beside the scene document, never inside it: a
-    # khse.scene document rejects unknown members, so adding audit to it would
-    # invalidate the very scene it is meant to ground. The fixed scenes read
-    # this block only.
+    # Turn evidence travels beside the reply, never inside it. The home
+    # device stage reads this block only.
     audit = build_turn_audit(candidate.get("audit"),
                             document.get("_klina_audit"))
     if audit is not None:
@@ -2899,16 +2751,14 @@ def normalize_agent_result(document, scope="", handle_directory=""):
             events.append({"kind": kind, "payload": payload})
         if events:
             result["events"] = events
-    # Diagnostics: the console drops the presentation from its public turn
-    # record, so keep the exact envelope the app receives. The file is small
-    # (bounded above) and overwritten each turn.
+    # Diagnostics: the console reports a trimmed public turn record, so keep
+    # the exact envelope the app receives. The file is small (bounded above)
+    # and overwritten each turn.
     try:
         dump = os.path.join(os.environ.get("KLINA_RUNTIME_DIR", "/tmp"),
-                            "klina-last-presentation.json")
+                            "klina-last-turn.json")
         with open(dump, "w", encoding="utf-8") as handle:
-            json.dump({"reply": result["reply"],
-                       "presentation": presentation}, handle,
-                      ensure_ascii=False, indent=1)
+            json.dump(result, handle, ensure_ascii=False, indent=1)
     except OSError:
         pass
     return result
@@ -3468,7 +3318,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._error(503, str(error))
                 return
-        scene_dir = ""
         session_entry = None
         turn_entry = None
         pooled = False
@@ -3495,7 +3344,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, proposal)
                 return
             # Claim the turn before any queue wait: a cancel arriving while
-            # this request waits for a session/scene slot must be remembered,
+            # this request waits for a session/agent slot must be remembered,
             # not answered with "unknown turn".
             turn_entry = _register_turn(
                 turn, _header(self.headers, "x-klina-task-id").strip(),
@@ -3508,22 +3357,18 @@ class Handler(BaseHTTPRequestHandler):
             _TURN_CHARGE.reset()
             budget_token = _budget_preflight(turn or session)
             if brain is not None and brain["permission"] != "ask":
-                if not _SCENE_POOL.acquire(timeout=_SCENE_QUEUE_TIMEOUT):
+                if not _AGENT_POOL.acquire(timeout=_AGENT_QUEUE_TIMEOUT):
                     raise Busy(
-                        "场景通道繁忙（并发上限 {}），请稍后重试".format(
-                            _SCENE_CONCURRENCY))
+                        "执行通道繁忙（并发上限 {}），请稍后重试".format(
+                            _AGENT_CONCURRENCY))
                 pooled = True
-                scene_dir = tempfile.mkdtemp(prefix="klina-scene-")
-                os.chmod(scene_dir, 0o700)
                 prompt = build_agent_prompt(body)
                 proposal = normalize_agent_result(
-                    run_full_agent(prompt, brain, scene_scope=scope,
-                                   scene_dir=scene_dir,
+                    run_full_agent(prompt, brain,
                                    workspace_scope=scope,
                                    workspace_session=session,
                                    workspace_turn=turn,
-                                   stream_sink=event_sink),
-                    scope=scope, handle_directory=scene_dir)
+                                   stream_sink=event_sink))
                 sys.stderr.write(
                     "[bridge] full agent executor={} permission={} model={} "
                     "session={}\n".format(
@@ -3583,11 +3428,9 @@ class Handler(BaseHTTPRequestHandler):
             _unregister_turn(turn, turn_entry)
             _budget_settle(budget_token, turn or session)
             if pooled:
-                _SCENE_POOL.release()
+                _AGENT_POOL.release()
             if session_entry is not None:
                 release_session_lock(session, session_entry)
-            if scene_dir:
-                shutil.rmtree(scene_dir, ignore_errors=True)
             sys.stderr.write(
                 "[bridge] POST {} {}ms executor={}\n".format(
                     self.path, int((time.time() - started) * 1000),

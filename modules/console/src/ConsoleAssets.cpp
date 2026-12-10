@@ -959,18 +959,18 @@ common::Result<std::string> ConsoleAssets::DisplayRuntime(
             root["current"] = std::move(current);
         }
     }
-    JsonValue presentation;
+    JsonValue last_turn;
     const std::string report_path =
-        JoinPath(environment.runtime_dir, "klina-last-presentation.json");
+        JoinPath(environment.runtime_dir, "klina-last-turn.json");
     std::string report_text;
     if (ReadFileBounded(report_path, 256u * 1024u, report_text)
-        && JsonValue::TryParse(report_text, presentation))
+        && JsonValue::TryParse(report_text, last_turn))
     {
-        root["last_presentation"] = presentation;
+        root["last_turn"] = last_turn;
     }
     else
     {
-        root["last_presentation"] = JsonValue();
+        root["last_turn"] = JsonValue();
     }
     return common::Result<std::string>::Ok(JsonValue(std::move(root)).Dump());
 }
