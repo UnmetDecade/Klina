@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <set>
 #include <utility>
 
@@ -24,7 +25,12 @@ constexpr std::size_t kMaxTags = 16;
 constexpr std::size_t kMaxTag = 64;
 constexpr std::size_t kMaxRecall = 50;
 constexpr std::size_t kMaxRecallBytes = 32768;
-constexpr std::size_t kOwnerScan = 1000;
+// Candidate pages read per recall, and the hard safety cap on how many
+// narrowed candidates one query may examine. The cap is deliberately much
+// larger than the old raw newest-1000 scan, but it is still a bound: recall
+// never loads an entire history.
+constexpr std::size_t kRecallBatch = 256;
+constexpr std::size_t kRecallScanCap = 20000;
 constexpr std::size_t kMaxList = 1000;
 
 std::string Lower(std::string text)
@@ -111,25 +117,138 @@ std::vector<std::string> NormalizeTags(std::vector<std::string> tags)
     return normalized;
 }
 
+struct Utf8Point
+{
+    std::uint32_t value = 0xFFFD;
+    std::size_t length = 1;
+};
+
+Utf8Point DecodeUtf8At(const std::string& text, std::size_t offset)
+{
+    Utf8Point point;
+    const unsigned char lead = static_cast<unsigned char>(text[offset]);
+    if (lead < 0x80)
+    {
+        point.value = lead;
+        return point;
+    }
+    std::size_t length = 0;
+    std::uint32_t value = 0;
+    if ((lead & 0xE0) == 0xC0)
+    {
+        length = 2;
+        value = lead & 0x1Fu;
+    }
+    else if ((lead & 0xF0) == 0xE0)
+    {
+        length = 3;
+        value = lead & 0x0Fu;
+    }
+    else if ((lead & 0xF8) == 0xF0)
+    {
+        length = 4;
+        value = lead & 0x07u;
+    }
+    else
+    {
+        return point;
+    }
+    if (offset + length > text.size())
+    {
+        return point;
+    }
+    for (std::size_t index = 1; index < length; ++index)
+    {
+        const unsigned char next =
+            static_cast<unsigned char>(text[offset + index]);
+        if ((next & 0xC0) != 0x80)
+        {
+            return point;
+        }
+        value = (value << 6) | (next & 0x3Fu);
+    }
+    point.value = value;
+    point.length = length;
+    return point;
+}
+
+// Scripts written without spaces: Han, kana, Hangul and their extensions.
+bool IsCjkCodePoint(std::uint32_t value)
+{
+    return (value >= 0x3400 && value <= 0x4DBF)
+        || (value >= 0x4E00 && value <= 0x9FFF)
+        || (value >= 0xF900 && value <= 0xFAFF)
+        || (value >= 0x3040 && value <= 0x30FF)
+        || (value >= 0xAC00 && value <= 0xD7AF)
+        || (value >= 0x20000 && value <= 0x2FA1F);
+}
+
+// Language-aware query tokens. ASCII word runs stay whole (model numbers such
+// as V853, identifiers such as turn_on), while CJK runs produce both single
+// characters and adjacent bigrams. A spaceless Chinese sentence is therefore
+// never reduced to one opaque token. Results are de-duplicated.
 std::vector<std::string> Tokens(const std::string& lower_query)
 {
     std::vector<std::string> tokens;
-    std::size_t start = 0;
-    while (start < lower_query.size())
-    {
-        const std::size_t end = lower_query.find(' ', start);
-        const std::string token = lower_query.substr(
-            start, end == std::string::npos ? std::string::npos : end - start);
-        if (!token.empty())
+    std::set<std::string> seen;
+    const auto push = [&](const std::string& token) {
+        if (!token.empty() && seen.insert(token).second)
         {
             tokens.push_back(token);
         }
-        if (end == std::string::npos)
+    };
+
+    std::string ascii;
+    std::vector<std::string> cjk_points;
+    const auto flush_ascii = [&]() {
+        if (!ascii.empty())
         {
-            break;
+            push(ascii);
+            ascii.clear();
         }
-        start = end + 1;
+    };
+    const auto flush_cjk = [&]() {
+        for (const std::string& point : cjk_points)
+        {
+            push(point);
+        }
+        for (std::size_t index = 0; index + 1 < cjk_points.size(); ++index)
+        {
+            push(cjk_points[index] + cjk_points[index + 1]);
+        }
+        cjk_points.clear();
+    };
+
+    for (std::size_t offset = 0; offset < lower_query.size();)
+    {
+        const Utf8Point point = DecodeUtf8At(lower_query, offset);
+        if (point.value < 0x80)
+        {
+            flush_cjk();
+            const unsigned char byte = static_cast<unsigned char>(point.value);
+            if (std::isalnum(byte) != 0 || byte == '_' || byte == '-')
+            {
+                ascii.push_back(static_cast<char>(byte));
+            }
+            else
+            {
+                flush_ascii();
+            }
+        }
+        else if (IsCjkCodePoint(point.value))
+        {
+            flush_ascii();
+            cjk_points.push_back(lower_query.substr(offset, point.length));
+        }
+        else
+        {
+            flush_ascii();
+            flush_cjk();
+        }
+        offset += point.length;
     }
+    flush_ascii();
+    flush_cjk();
     return tokens;
 }
 
@@ -595,41 +714,80 @@ common::Result<MemoryRecallResult> MemoryManager::RecallWithStats(
     const std::vector<std::string> tokens = Tokens(lower_query);
     const common::Timestamp now = common::Now();
 
-    std::vector<domain::MemoryRecord> records =
-        m_Store.ListByOwner(principal.id, kOwnerScan);
-    std::set<domain::MemoryId> superseded;
-    for (const domain::MemoryRecord& record : records)
+    MemoryRecallResult result;
+    // The store narrows candidates (owner, expiry, rejection, supersession,
+    // project, verification) and is read page by page. The total read is
+    // still bounded so a query can never load an unbounded history, but the
+    // bound now applies to relevant candidates rather than to the newest
+    // rows regardless of relevance.
+    std::vector<domain::MemoryRecord> records;
+    std::size_t offset = 0;
+    while (offset < kRecallScanCap)
     {
-        if (!record.supersedes.IsNil())
+        domain::MemoryQuery page;
+        page.owner_id = principal.id;
+        page.project_id = options.project_id;
+        page.now = now;
+        page.include_unverified = options.include_unverified;
+        page.offset = offset;
+        page.limit = std::min(kRecallBatch, kRecallScanCap - offset);
+        std::vector<domain::MemoryRecord> candidates =
+            m_Store.ListCandidates(page);
+        ++result.stats.pages;
+        const std::size_t count = candidates.size();
+        for (domain::MemoryRecord& candidate : candidates)
         {
-            superseded.insert(record.supersedes);
+            records.push_back(std::move(candidate));
+        }
+        offset += count;
+        if (count < page.limit)
+        {
+            break;
         }
     }
-
-    MemoryRecallResult result;
     result.stats.scanned = records.size();
+
+    const auto trace_filter = [&result, &options](
+                                  const domain::MemoryRecord& record,
+                                  const char* reason) {
+        if (options.trace && result.trace.size() < kMaxRecallTrace)
+        {
+            MemoryRecallTrace entry;
+            entry.memory_id = record.memory_id;
+            entry.source = record.source_type;
+            entry.filter = reason;
+            result.trace.push_back(std::move(entry));
+        }
+    };
+
     std::vector<std::pair<int, domain::MemoryRecord>> scored;
     scored.reserve(records.size());
     for (domain::MemoryRecord& record : records)
     {
+        // Defence in depth: the store already applied these filters.
         if (record.Expired(now)
-            || record.validation_status == domain::MemoryValidation::Rejected
-            || superseded.count(record.memory_id) != 0)
+            || record.validation_status == domain::MemoryValidation::Rejected)
         {
             continue;
         }
         if (!record.AllowedWithoutUserApproval())
         {
+            ++result.stats.not_approved;
+            trace_filter(record, "not_approved");
             continue;
         }
         if (!options.project_id.empty() && !record.project_id.empty()
             && record.project_id != options.project_id)
         {
+            ++result.stats.wrong_project;
+            trace_filter(record, "project");
             continue;
         }
         int score = ScoreOf(record, lower_query, tokens);
         if (!lower_query.empty() && score <= 0)
         {
+            ++result.stats.no_match;
+            trace_filter(record, "no_match");
             continue;
         }
         score += ValidationWeight(record.validation_status);
@@ -637,11 +795,6 @@ common::Result<MemoryRecallResult> MemoryManager::RecallWithStats(
             && record.project_id == options.project_id)
         {
             score += 20;
-        }
-        if (!options.include_unverified
-            && record.validation_status == domain::MemoryValidation::Unverified)
-        {
-            continue;
         }
         scored.emplace_back(score, std::move(record));
     }
@@ -659,18 +812,33 @@ common::Result<MemoryRecallResult> MemoryManager::RecallWithStats(
     std::vector<domain::MemoryId> touched;
     for (auto& entry : scored)
     {
-        if (result.records.size() >= bounded)
+        const bool fits = result.records.size() < bounded
+            && (result.records.empty()
+                || used + RecordBytes(entry.second) <= max_bytes);
+        if (fits)
         {
-            break;
+            used += RecordBytes(entry.second);
+            touched.push_back(entry.second.memory_id);
+            result.records.push_back(std::move(entry.second));
+            if (options.trace && result.trace.size() < kMaxRecallTrace)
+            {
+                MemoryRecallTrace trace;
+                trace.memory_id = result.records.back().memory_id;
+                trace.score = entry.first;
+                trace.source = result.records.back().source_type;
+                trace.returned = true;
+                result.trace.push_back(std::move(trace));
+            }
         }
-        const std::size_t bytes = RecordBytes(entry.second);
-        if (!result.records.empty() && used + bytes > max_bytes)
+        else if (options.trace && result.trace.size() < kMaxRecallTrace)
         {
-            break;
+            MemoryRecallTrace trace;
+            trace.memory_id = entry.second.memory_id;
+            trace.score = entry.first;
+            trace.source = entry.second.source_type;
+            trace.filter = "budget";
+            result.trace.push_back(std::move(trace));
         }
-        used += bytes;
-        touched.push_back(entry.second.memory_id);
-        result.records.push_back(std::move(entry.second));
     }
     result.stats.returned = result.records.size();
     result.stats.bytes = used;

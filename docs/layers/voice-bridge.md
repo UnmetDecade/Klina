@@ -27,7 +27,6 @@ tts/
 tools/claude_agent_bridge/
   bridge.py       HTTP /v1/agent
   klina_mcp.py    MCP 工具（设备、display_*、craft_*、visual_*）
-  schema/khse.scene-1.0.schema.json
 ```
 
 ## 3. TTS 工作进程
@@ -116,12 +115,11 @@ klina_assistant ──JSON line──▶ server.py（模型常驻内存）
   `visual_prompt_version` 与 `visual_prompt_hash`（SHA-256，不记录提示词全文）。
   提示词全文与各段哈希见 [提示词总览](../prompts.md)。
 
-## 6. schema 与校验
+## 6. 作品校验
 
-`schema/khse.scene-1.0.schema.json` 是 KHSE 场景协议的机器可读定义，放在**代码目录**
-而不是文档目录。它是 C++ 校验器（`KhseValidate.cpp`）的配套参考，供外部工具与人工
-核对字段；运行时以 C++ 校验器为准，不加载这份文件。Agent 提示词不携带它，
-也不要求 Agent 按该 schema 创作。
+作品不再有独立的场景协议：大脑通过 `display_publish` / `display_stage_*` 提交
+Web 文件，`ArtifactStore` 校验路径、符号链接、大小与 SHA-256 后才进入
+`DisplayHost`。Agent 提示词不携带任何 schema，也不要求按固定格式创作。
 
 ## 7. 本地运行
 
@@ -131,10 +129,10 @@ python3 tools/claude_agent_bridge/bridge.py          # 起桥接
 
 ## 8. 不变量
 
-1. 合成的退路只到 `say`，不影响场景协议。
+1. 合成的退路只到 `say`，不影响已发布作品。
 2. 桥接不执行工具、不渲染。
 3. 外部大脑的 `ToolCall` 与本地大脑同权同审。
-4. KHSE schema 由校验器使用，但不绑定 Agent 提示词。
+4. 作品格式由发布通道校验，不绑定 Agent 提示词。
 5. 桥接只监听本机回环。
 6. 桥接进程由 `BridgeSupervisor` 在运行时监督，异常退出会被反映到回合错误里。
 7. 作品 manifest 与文件只由正式发布路径写入；项目库索引是派生数据，删除后可从

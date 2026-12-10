@@ -11,6 +11,7 @@ add_executable(klina_tests
     cpp/test_console_assets.cpp
     cpp/test_domain.cpp
     cpp/test_security.cpp
+    cpp/test_credentials.cpp
     cpp/test_storage.cpp
     cpp/test_protocol.cpp
     cpp/test_artifacts.cpp
@@ -18,6 +19,9 @@ add_executable(klina_tests
     cpp/test_memory.cpp
     cpp/test_context.cpp
     cpp/test_policy.cpp
+    cpp/test_tool_executor.cpp
+    cpp/test_home_verification.cpp
+    cpp/test_intelligence.cpp
     cpp/test_visual_runtime_context.cpp
 )
 target_include_directories(klina_tests PRIVATE third_party/doctest)
@@ -26,11 +30,13 @@ target_link_libraries(klina_tests
         klina_common
         klina_domain
         klina_security
+        klina_credentials
         klina_storage
         klina_protocol
         klina_artifacts
         klina_agents
         klina_tools
+        klina_home
         klina_memory
         klina_intelligence
         klina_console
@@ -55,9 +61,14 @@ if(KLINA_BUILD_ASSISTANT AND KLINA_BUILD_RENDERING)
     add_executable(assistant_interaction_tests
         cpp/doctest_main.cpp
         cpp/test_interaction_session.cpp
+        cpp/test_voice_delivery.cpp
+        cpp/test_asset_limits.cpp
         ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/InteractionSession.cpp
         ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/TurnTimeline.cpp
         ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/ReplyHonesty.cpp
+        ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/perception/VoiceEventQueue.cpp
+        ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/perception/WakeDetector.cpp
+        ${CMAKE_SOURCE_DIR}/assistant/apps/assistant/perception/SocketWrite.cpp
         ${CMAKE_SOURCE_DIR}/assistant/frontend/scene/CourtesyGate.cpp
     )
     target_include_directories(assistant_interaction_tests

@@ -634,9 +634,14 @@ int Run()
         Environment("KLINA_DAEMON_SYNC_TURNS") == "1";
     daemonsvc::DaemonService::Dependencies service_dependencies{
         runtime, *store, principal, 4096, turn_recorder, nullptr, 1, 64,
-        std::chrono::milliseconds(5000), nullptr};
+        std::chrono::milliseconds(5000), nullptr, nullptr};
     service_dependencies.worker_count = sync_turns ? 0 : 1;
     service_dependencies.stream_hub = stream_hub;
+    service_dependencies.session_renamer =
+        [&conversations](const domain::SessionId& session_id,
+                         const std::string& title) {
+            return conversations.RenameSession(session_id, title);
+        };
     service_dependencies.cancel_remote =
         [&assistant](const domain::AgentTask& task, const std::string& reason) {
             // Bounded inside SettingsAssistantAgent (3 s) so a dead bridge
@@ -668,11 +673,19 @@ int Run()
     // Startup order: recovery before any worker exists, workers before IPC.
     // Recovery never replays a tool call; it converts unfinished work into a
     // terminal failure event that the desktop can observe.
-    const std::vector<domain::AgentTask> recovered = service.RecoverUnfinished();
+    std::vector<domain::AgentTask> persistence_failures;
+    const std::vector<domain::AgentTask> recovered =
+        service.RecoverUnfinished(&persistence_failures);
     if (!recovered.empty())
     {
         LOG_WARN("daemon: " << recovered.size()
                             << " unfinished task(s) require recovery");
+    }
+    if (!persistence_failures.empty())
+    {
+        LOG_ERROR("daemon: " << persistence_failures.size()
+                             << " recovered task(s) could not be persisted; "
+                                "durable state still shows them unfinished");
     }
     const common::Result<void> workers = service.Start();
     if (!workers.ok())

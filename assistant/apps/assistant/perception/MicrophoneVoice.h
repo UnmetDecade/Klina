@@ -3,14 +3,15 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "apps/assistant/perception/VoiceEvent.h"
+#include "apps/assistant/perception/VoiceEventQueue.h"
+#include "apps/assistant/perception/WakeDetector.h"
 
 namespace klina::common
 {
@@ -51,8 +52,11 @@ public:
         std::function<void()> on_ready;
     };
 
+    // `wake_detector` is injectable so wake detection stays separate from
+    // command recognition; the default is the ASR transcript fallback.
     MicrophoneVoice(Callbacks callbacks, std::string helper_app_path,
-                    std::string socket_path);
+                    std::string socket_path,
+                    std::unique_ptr<WakeDetector> wake_detector = nullptr);
     ~MicrophoneVoice();
 
     MicrophoneVoice(const MicrophoneVoice&) = delete;
@@ -81,23 +85,11 @@ public:
     // <exe_dir>/klina_speech_helper.app unless KLINA_SPEECH_HELPER overrides.
     static std::string LocateHelperApp();
 
+    // Per-kind drop counters for diagnostics ("Wake=0,..."). Safe to call
+    // from any thread.
+    std::string QueueDiagnostics() const;
+
 private:
-    enum class EventKind
-    {
-        Wake,
-        Utterance,
-        Error,
-        SpeechActivity,
-        Ready,
-    };
-
-    struct Event
-    {
-        EventKind kind = EventKind::Error;
-        bool speaking = false;
-        VoiceEvent voice;
-    };
-
     void ReaderLoop();
     void ProcessLine(const std::string& line);
     void ProcessLegacyLine(const common::JsonValue& value);
@@ -106,7 +98,7 @@ private:
     void HandleFinalText(const std::string& text,
                          const std::string& utterance_id);
     void CheckSilence();
-    void Queue(EventKind kind, VoiceEvent event, bool speaking = false);
+    void Queue(VoiceEventKind kind, VoiceEvent event, bool speaking = false);
     void QueueSpeechActivity(bool speaking, const VoiceEvent* cause);
     void QueueError(std::string code, std::string message,
                     const VoiceEvent* cause = nullptr);
@@ -115,7 +107,9 @@ private:
     void RetireUtterance(const std::string& utterance_id);
     void RetireCurrentUtterance();
     bool IsRetired(const std::string& utterance_id) const;
-    void SendControl(const char* command);
+    // Writes the whole command or reports a connection error. Never assumes
+    // one write is one message.
+    bool SendControl(const char* command);
     void SendStart();
     void SendReset();
     static std::string Normalize(const std::string& text);
@@ -124,10 +118,13 @@ private:
     Callbacks m_Callbacks;
     std::string m_HelperAppPath;
     std::string m_SocketPath;
+    std::unique_ptr<WakeDetector> m_WakeDetector;
 
     int m_ListenFd = -1;
-    // Main-thread flag: on_ready fires once per process, not per device change.
-    bool m_ReadyReported = false;
+    // UI-thread state: on_ready fires once per connection generation. Start()
+    // bumps the generation and clears the queue, so a reconnect reports
+    // readiness again and stale events from the old helper are ignored.
+    std::uint64_t m_ReadyGeneration = 0;
     // Written by the reader thread and read by Stop/SendControl. Keep it
     // atomic so shutdown/close never races with accept/read.
     std::atomic<int> m_ClientFd{-1};
@@ -135,10 +132,13 @@ private:
     std::atomic<bool> m_ArmRequested{false};
     std::atomic<bool> m_ResetRequested{false};
     std::atomic<bool> m_Muted{false};
+    std::atomic<std::uint64_t> m_ConnectionGeneration{0};
+    // Set when a control write fails; the reader loop turns it into a
+    // specific HELPER_WRITE_FAILED event.
+    std::atomic<bool> m_WriteFailed{false};
     std::thread m_Reader;
 
-    std::mutex m_Mutex;
-    std::deque<Event> m_Events;
+    VoiceEventQueue m_Queue;
 
     // Reader-thread only.
     bool m_Armed = false;
@@ -157,7 +157,6 @@ private:
     std::uint64_t m_LocalSequence = 0;
     std::uint64_t m_OutOfOrderEvents = 0;
     std::uint64_t m_SequenceGaps = 0;
-    std::uint64_t m_DroppedEvents = 0;
     std::uint64_t m_ProtocolErrors = 0;
 };
 

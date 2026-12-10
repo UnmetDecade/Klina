@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include <sqlite3.h>
+
 #include "klina/common/Time.h"
 #include "klina/common/Uuid.h"
 #include "klina/domain/AgentTask.h"
@@ -24,6 +26,7 @@ using klina::domain::TaskId;
 using klina::domain::TaskStatus;
 using klina::domain::TurnId;
 using klina::storage::SqliteStores;
+using klina::storage::SqliteTransaction;
 
 namespace
 {
@@ -376,4 +379,140 @@ CREATE TABLE agent_events (event_id TEXT, kind TEXT, created_at INTEGER);
           == 2);
 
     std::filesystem::remove(path);
+}
+
+TEST_CASE("Startup reconciliation is clean only when the check committed")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+
+    const auto report = stores.Value()->ReconcileStartup();
+    CHECK(report.checked);
+    CHECK(report.persisted);
+    CHECK(report.persistence_error.empty());
+    CHECK(report.Clean());
+}
+
+TEST_CASE("Startup reconciliation reports a command with no PREPARED audit")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+
+    klina::security::CommandRecord record;
+    record.id = klina::domain::CommandRecordId(Uuid::Generate());
+    record.idempotency_key = klina::domain::IdempotencyKey(Uuid::Generate());
+    record.submission_id = klina::domain::SubmissionId(Uuid::Generate());
+    record.request_fingerprint = "fingerprint";
+    record.principal_id = klina::domain::PrincipalId(Uuid::Generate());
+    record.tool_call_id = klina::domain::ToolCallId(Uuid::Generate());
+    record.task_id = TaskId(Uuid::Generate());
+    record.turn_id = TurnId(Uuid::Generate());
+    record.session_id = SessionId(Uuid::Generate());
+    record.correlation_id = CorrelationId(Uuid::Generate());
+    record.tool_id = "test";
+    record.state = klina::security::CommandState::Prepared;
+    record.attempt_count = 1;
+    klina::security::CommandAttempt attempt;
+    attempt.id = klina::domain::AttemptId(Uuid::Generate());
+    attempt.attempt_no = 1;
+    attempt.created_at = Now();
+    attempt.updated_at = attempt.created_at;
+    record.attempts.push_back(attempt);
+    record.created_at = Now();
+    record.updated_at = record.created_at;
+    REQUIRE(stores.Value()->Create(record).ok());
+
+    const auto report = stores.Value()->ReconcileStartup();
+    CHECK(report.checked);
+    // The orphan is preserved as evidence; the transaction is rolled back,
+    // so the report is not clean even though the check itself ran.
+    CHECK_FALSE(report.persisted);
+    CHECK(report.persistence_error.empty());
+    CHECK(report.inconsistent.size() == 1u);
+    CHECK_FALSE(report.Clean());
+}
+
+TEST_CASE("A failed COMMIT leaves the connection reusable")
+{
+    const auto opened = klina::storage::SqliteDatabase::Open(":memory:");
+    REQUIRE(opened.ok());
+    const std::shared_ptr<klina::storage::SqliteDatabase> database =
+        opened.Value();
+    sqlite3* handle = database->Handle();
+
+    {
+        SqliteTransaction transaction(*database);
+        REQUIRE(transaction.Begin().ok());
+        REQUIRE(database->Exec("CREATE TABLE commit_probe (x INTEGER);").ok());
+        // Force SQLite to convert COMMIT into ROLLBACK. The transaction object
+        // must learn the real state from the connection, not assume either
+        // outcome.
+        sqlite3_commit_hook(handle, [](void*) -> int { return 1; }, nullptr);
+        const auto committed = transaction.Commit();
+        sqlite3_commit_hook(handle, nullptr, nullptr);
+        CHECK_FALSE(committed.ok());
+        CHECK(sqlite3_get_autocommit(handle) == 1);
+    }
+    // The aborted DDL was rolled back and a fresh transaction still works.
+    CHECK(sqlite3_get_autocommit(handle) == 1);
+    REQUIRE(database->Exec(
+        "BEGIN; CREATE TABLE commit_probe2 (x INTEGER); COMMIT;")
+                .ok());
+}
+
+TEST_CASE("A reconciliation COMMIT failure never reports clean")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+
+    klina::security::CommandRecord record;
+    record.id = klina::domain::CommandRecordId(Uuid::Generate());
+    record.idempotency_key = klina::domain::IdempotencyKey(Uuid::Generate());
+    record.submission_id = klina::domain::SubmissionId(Uuid::Generate());
+    record.request_fingerprint = "fingerprint";
+    record.principal_id = klina::domain::PrincipalId(Uuid::Generate());
+    record.tool_call_id = klina::domain::ToolCallId(Uuid::Generate());
+    record.task_id = TaskId(Uuid::Generate());
+    record.turn_id = TurnId(Uuid::Generate());
+    record.session_id = SessionId(Uuid::Generate());
+    record.correlation_id = CorrelationId(Uuid::Generate());
+    record.tool_id = "test";
+    record.state = klina::security::CommandState::Prepared;
+    record.attempt_count = 1;
+    klina::security::CommandAttempt attempt;
+    attempt.id = klina::domain::AttemptId(Uuid::Generate());
+    attempt.attempt_no = 1;
+    attempt.created_at = Now();
+    attempt.updated_at = attempt.created_at;
+    record.attempts.push_back(attempt);
+    record.created_at = Now();
+    record.updated_at = record.created_at;
+
+    klina::security::AuditRecord audit;
+    audit.phase = klina::security::AuditPhase::Prepared;
+    audit.command_record_id = record.id;
+    audit.attempt_id = attempt.id;
+    audit.tool_call_id = record.tool_call_id;
+    audit.idempotency_key = record.idempotency_key;
+    audit.submission_id = record.submission_id;
+    audit.principal_id = record.principal_id;
+    audit.task_id = record.task_id;
+    audit.correlation_id = record.correlation_id;
+    audit.tool_id = record.tool_id;
+    audit.summary = "prepared";
+    REQUIRE(stores.Value()
+                ->CommitPreparation(record, audit, true)
+                .ok());
+
+    sqlite3* handle = stores.Value()->Database()->Handle();
+    sqlite3_commit_hook(handle, [](void*) -> int { return 1; }, nullptr);
+    const auto report = stores.Value()->ReconcileStartup();
+    sqlite3_commit_hook(handle, nullptr, nullptr);
+
+    CHECK(report.checked);
+    CHECK_FALSE(report.persisted);
+    CHECK_FALSE(report.persistence_error.empty());
+    CHECK_FALSE(report.Clean());
+    // The rollback preserved the original evidence for the next attempt.
+    CHECK(stores.Value()->FindUnresolved().size() == 1u);
 }

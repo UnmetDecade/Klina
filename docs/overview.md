@@ -33,7 +33,7 @@ Klina 是 macOS 优先、本地运行的模块化单体智能助手。桌面端�
 | L5 | 协议与传输 | `modules/protocol` `modules/ipc` `modules/client` `modules/client_ipc` | 信封、版本化 IPC、客户端契约与重连 |
 | L6 | 守护进程与控制台 | `modules/daemon` `modules/console` | 唯一执行路径的宿主与本地网页视图 |
 | L7 | 桌面呈现 | `assistant/apps/assistant` `assistant/speech_helper` | 窗口、回合状态机、语音输入、技能与播放 |
-| L8 | 场景与渲染 | `assistant/frontend/khse` `assistant/frontend/hologram` `class-opengl` | 场景文档运行时、场景级光照、实体/线框混合渲染、GL 底座 |
+| L8 | 场景与渲染 | `assistant/frontend/display` `assistant/frontend/hologram` `class-opengl` | Web 显示后端、家居设备舞台、光球与 HUD、GL 底座 |
 | L9 | 语音合成与外部大脑 | `tts/` `tools/claude_agent_bridge/` | 本地 TTS 工作进程、桥接与 MCP 工具 |
 
 依赖方向自上而下：桌面端（L7）通过客户端契约（L5）调用守护进程（L6），守护进程
@@ -46,17 +46,14 @@ Klina 是 macOS 优先、本地运行的模块化单体智能助手。桌面端�
 1. `assistant/speech_helper`（Swift，AVFoundation + 本地 `SFSpeechRecognizer` zh-CN）
    负责唤醒词、VAD 与转写，事件经标准输入输出交给桌面端。
 2. `MicrophoneVoice` 把转写与电平变成 `VoiceEvent`，`InteractionSession` 驱动
-   **待机 → 听 → 思考 → 说 → 待机** 的状态机（回答后 2 秒内可追问）。回答结束后
-   若 Console 选了自由探索且场景已安装，则停在 **探索** 而不是待机；鼠标/键盘
-   在场景里移动，语音随时可打断。
+   **待机 → 听 → 思考 → 说 → 待机** 的状态机（回答后 2 秒内可追问）。
 3. `TurnService` 通过 `DaemonAssistantClient` 走 IPC 把回合交给守护进程。
 4. `AssistantEngine` 选一个大脑（本地模型 / 远程模型 / 外部 Agent），补上对话上下文
    与运行环境，得到「要说的话」；是否展示、用什么技术展示由大脑自行决定。
 5. 需要动手时生成 `ToolCall`，经 `PolicyEngine → WriteGate → ToolExecutor` 落到
    具体工具处理器；每次调用都写审计与命令日志，可撤销、可急停。
-6. 场景是一份 `khse.scene` 1.0 文档：`Validate → Compile → PrepareKhseScene`
-   后交给 `KhseAdapter`，由 `HologramRenderer` 按 `appearance.mode` 画成实体面、
-   透明外壳与线框的混合帧；文档不合格就返回诊断，不退化成 2D。
+6. 需要展示时，大脑用 `display_publish`（或 `display_stage_*` 分片上传）发布
+   Web 作品；桌面端校验制品清单后由 `DisplayHost` 在沙箱化的 WKWebView 中呈现。
 7. 回答文本按句切块送 `KokoroSynthesizer`（`tts/server.py` 常驻工作进程），
    生成的 WAV 由 `AudioPlayer` 依次播放。
 
@@ -64,11 +61,10 @@ Klina 是 macOS 优先、本地运行的模块化单体智能助手。桌面端�
 
 - **唯一执行路径**：任何设备写入都必须经过守护进程的 `ToolExecutor`，桌面端与
   控制台都不直接执行。
-- **唯一场景协议**：走 Klina 的场景通道时，桌面端只认 `khse.scene` 1.0；文档校验
-  不过就返回诊断，不套模板、不降级成 2D（见 L8）。提示词不强制使用该通道。
-- **作品由 Agent 自建**：外部大脑用 `display_publish` 发布自写 Web 作品，或自行
-  回传场景文档；Klina 不提供预置素材库、模型库或场景模板，也不要求 Agent 引用
-  Klina 的素材。
+- **唯一场景通道**：场景只能是经 `display_publish` 发布的 Web 作品，由沙箱化的
+  WKWebView 后端呈现；原生渲染器不再接受外部场景文档（见 L8）。
+- **作品由 Agent 自建**：外部大脑用 `display_publish` 发布自写 Web 作品；Klina
+  不提供预置素材库、模型库或场景模板，也不要求 Agent 引用 Klina 的素材。
 - **项目库是派生索引**：Visual Project Library 只索引经正式发布成功的完整作品，
   索引可从 `display.manifest.json` 重建；`visual_project_*` 工具提供有界搜索、
   元数据、按需读取和派生，文件读取由守护进程复用共享校验模块完成。

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -50,6 +52,9 @@ struct BrainDecision
     std::vector<domain::PlannedToolCall> actions;
     // False means the brain wants another step after observing results.
     bool done = true;
+    // Usage for the model call that produced this decision. Unknown when the
+    // brain does not know; never fabricated as zero.
+    domain::TokenUsage usage;
 };
 
 class IAssistantBrain
@@ -88,6 +93,8 @@ struct ExecutorResult
     // Feedback for a multi-step brain. Empty for single-step executors.
     std::vector<std::string> observations;
     bool done = true;
+    // Usage for any model calls the executor made itself.
+    domain::TokenUsage usage;
 };
 
 class IAgentExecutor
@@ -102,6 +109,52 @@ public:
     virtual common::Result<ExecutorResult> Execute(
         const ExecutorRequest& request) = 0;
 };
+
+// Resource bounds for one engine run. They exist to stop runaway loops, not
+// to gate a paid service: normal completion always wins and no fee is
+// involved. A value of 0 disables that particular bound, except the model
+// iteration bound, which falls back to an absolute safety ceiling.
+struct EngineLimits
+{
+    // Model decision/execution rounds in one turn. A multi-step brain that
+    // finishes on step 12 is allowed to finish before this bound is checked;
+    // the bound is only consulted before starting another round.
+    std::size_t max_model_iterations = 8;
+    // Tool calls proposed across all rounds (pending actions plus actions the
+    // integrated executor reports).
+    std::size_t max_tool_calls = 16;
+    // Whole-turn wall-clock budget.
+    std::chrono::milliseconds wall_clock_budget{120000};
+    // Known token usage across rounds. Unknown usage never trips the bound.
+    std::size_t max_total_tokens = 65536;
+};
+
+enum class EngineStopReason
+{
+    Completed = 0,
+    ModelIterationLimit,
+    ToolCallLimit,
+    WallClockLimit,
+    TokenLimit,
+};
+
+inline const char* EngineStopReasonName(EngineStopReason reason)
+{
+    switch (reason)
+    {
+    case EngineStopReason::Completed:
+        return "completed";
+    case EngineStopReason::ModelIterationLimit:
+        return "model_iteration_limit";
+    case EngineStopReason::ToolCallLimit:
+        return "tool_call_limit";
+    case EngineStopReason::WallClockLimit:
+        return "wall_clock_limit";
+    case EngineStopReason::TokenLimit:
+        return "token_limit";
+    }
+    return "unknown";
+}
 
 struct EngineRequest
 {
@@ -126,6 +179,12 @@ struct EngineOutcome
     std::string brain_name;
     std::string executor_name;
     bool performed = false;
+    // Why the run ended. A limit stop still carries the best result produced
+    // so far (reply, presentation, performed actions) instead of discarding it.
+    EngineStopReason stop_reason = EngineStopReason::Completed;
+    // Accumulated usage across every decision/execution round. Unknown fields
+    // stay Unknown; the reply is never blocked because usage was missing.
+    domain::TokenUsage usage;
 };
 
 // Composes one brain and one executor. A null brain is valid for an integrated
@@ -136,13 +195,15 @@ class AssistantEngine
 {
 public:
     AssistantEngine(std::shared_ptr<IAssistantBrain> brain,
-                    std::shared_ptr<IAgentExecutor> executor);
+                    std::shared_ptr<IAgentExecutor> executor,
+                    EngineLimits limits = {});
 
     common::Result<EngineOutcome> Run(const EngineRequest& request);
 
 private:
     std::shared_ptr<IAssistantBrain> m_Brain;
     std::shared_ptr<IAgentExecutor> m_Executor;
+    EngineLimits m_Limits;
 };
 
 // The compatibility executor: it does not perform anything. It returns the

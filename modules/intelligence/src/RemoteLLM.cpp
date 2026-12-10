@@ -239,12 +239,47 @@ common::Result<LLMCompletion> RemoteLLM::Complete(
     }
     LLMCompletion completion;
     completion.text = std::move(text);
+    completion.usage.model = m_Config.model;
+    completion.usage.provider = "anthropic";
     const common::JsonValue* usage = document.Find("usage");
     if (usage != nullptr && usage->IsObject())
     {
-        completion.tokens_used = static_cast<std::size_t>(
-            usage->IntOr("input_tokens", 0)
-            + usage->IntOr("output_tokens", 0));
+        const common::JsonValue* input = usage->Find("input_tokens");
+        if (input != nullptr && input->IsNumber())
+        {
+            completion.usage.input_known = true;
+            completion.usage.input_tokens =
+                static_cast<std::size_t>(input->AsInt(0));
+        }
+        const common::JsonValue* output = usage->Find("output_tokens");
+        if (output != nullptr && output->IsNumber())
+        {
+            completion.usage.output_known = true;
+            completion.usage.output_tokens =
+                static_cast<std::size_t>(output->AsInt(0));
+        }
+        // Cache counters are optional and provider-specific; absence is
+        // Unknown, never 0.
+        const common::JsonValue* cache_read =
+            usage->Find("cache_read_input_tokens");
+        if (cache_read != nullptr && cache_read->IsNumber())
+        {
+            completion.usage.cache_read_known = true;
+            completion.usage.cache_read_tokens =
+                static_cast<std::size_t>(cache_read->AsInt(0));
+        }
+        const common::JsonValue* cache_write =
+            usage->Find("cache_creation_input_tokens");
+        if (cache_write != nullptr && cache_write->IsNumber())
+        {
+            completion.usage.cache_write_known = true;
+            completion.usage.cache_write_tokens =
+                static_cast<std::size_t>(cache_write->AsInt(0));
+        }
+        if (completion.usage.input_known || completion.usage.output_known)
+        {
+            completion.usage.source = UsageSource::Provider;
+        }
     }
     return common::Result<LLMCompletion>::Ok(std::move(completion));
 }

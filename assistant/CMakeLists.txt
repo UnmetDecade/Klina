@@ -120,34 +120,9 @@ endfunction()
 add_library(scene_core STATIC
     frontend/scene/SceneJson.cpp
     frontend/scene/AssetRef.cpp
-    frontend/scene/SceneSpeechTimeline.cpp
     frontend/scene/CourtesyGate.cpp
 )
 target_include_directories(scene_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-
-# ---------------------------------------------------------------------------
-# khse: the KHSE Scene Document 1.0 validator and scene runtime. No GL
-# dependency, so real documents can be validated headlessly, inside the MCP
-# tool, and by the renderer before a frame is compiled.
-# ---------------------------------------------------------------------------
-add_library(khse STATIC
-    frontend/khse/KhseValidate.cpp
-    frontend/khse/KhseRuntime.cpp
-    frontend/khse/KhseSerialize.cpp
-    frontend/khse/KhseTemplateAircraft.cpp
-    frontend/khse/KhseTemplateEngine.cpp
-    frontend/khse/KhseTemplateSolar.cpp
-    frontend/khse/KhseTemplateAtom.cpp
-    frontend/khse/KhseTemplateMachine.cpp
-    frontend/khse/KhseTemplateGeneric.cpp
-    # Fixed scene: home device state always renders its own subject, built
-    # from the turn's tool audit. Weather is brain-authored.
-    frontend/khse/KhseTemplateHome.cpp
-    # Single router: ids, keyword order and registry composition live here.
-    frontend/khse/KhseTemplateRouter.cpp
-)
-target_include_directories(khse PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(khse PUBLIC scene_core)
 
 # ---------------------------------------------------------------------------
 # hologram: product front-end rendering layer built on the engine
@@ -167,11 +142,6 @@ add_library(hologram STATIC
     # True-3D channel: camera that matches StageProjector, shared mesh
     # resources and the holographic material shaders.
     frontend/hologram/detail/Scene3D.cpp
-    # KHSE: compiled scene -> Frame3D (meshes as depth occluders,
-    # runtime structural edges as the wire colour pass, camera from the shot).
-    frontend/hologram/detail/KhseAdapter.cpp
-    frontend/hologram/detail/KhseGlm.cpp
-    frontend/hologram/detail/KhseAnnotations.cpp
     frontend/hologram/detail/Mesh.cpp
     # Fixed scene: the home-device constellation. It owns its frame.
     frontend/hologram/detail/FixedScene.cpp
@@ -182,10 +152,6 @@ add_library(hologram STATIC
     # Assets: manifest resolution, sha256 and the star sprite atlas.
     # Runtime is offline; --asset-check reuses the same registry.
     frontend/hologram/detail/AssetRegistry.cpp
-    # Scene documents reference vetted local assets as pack:name; this adapter
-    # resolves them through the manifest registry and registers the OBJ mesh
-    # with the KHSE compiler. No network, no arbitrary paths.
-    frontend/hologram/detail/KhseAssetGeometry.cpp
 )
 target_include_directories(hologram PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # SHA-256 lives in klina_artifacts so the artifact validator and the asset
@@ -196,7 +162,7 @@ target_include_directories(hologram SYSTEM PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../class-opengl/third_party/stb)
 target_compile_definitions(hologram PRIVATE
     KLINA_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
-target_link_libraries(hologram PUBLIC engine scene_core khse
+target_link_libraries(hologram PUBLIC engine scene_core
                       PRIVATE klina_common)
 
 # ---------------------------------------------------------------------------
@@ -209,7 +175,6 @@ add_library(klina_display STATIC
     frontend/display/DisplayTypes.cpp
     frontend/display/DisplayBackend.cpp
     frontend/display/DisplayHost.cpp
-    frontend/display/NativeDisplayBackend.cpp
 )
 target_include_directories(klina_display PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Artifact verification is shared with the daemon through klina_artifacts;
@@ -299,10 +264,12 @@ add_library(assistant_ui STATIC
     apps/assistant/AssistantWindow.cpp
     apps/assistant/InteractionSession.cpp
     apps/assistant/TurnTimeline.cpp
-    apps/assistant/ExplorationCamera.cpp
     apps/assistant/ReplyHonesty.cpp
     apps/assistant/perception/VoiceEvent.cpp
+    apps/assistant/perception/VoiceEventQueue.cpp
     apps/assistant/perception/VoicePerception.cpp
+    apps/assistant/perception/WakeDetector.cpp
+    apps/assistant/perception/SocketWrite.cpp
     apps/assistant/perception/MicrophoneVoice.cpp
 )
 target_include_directories(assistant_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -339,21 +306,6 @@ target_link_libraries(klina_assistant PRIVATE assistant_composition)
 add_executable(capture_show tools/capture_show/main.cpp)
 target_link_libraries(capture_show PRIVATE hologram klina_voice)
 assistant_enable_warnings(capture_show)
-
-# ---------------------------------------------------------------------------
-# scene_preview: renders one SceneSpec to a BMP so the intent layer's output
-# can be inspected without running the whole assistant. It is the preview
-# harness for the scene layer.
-# ---------------------------------------------------------------------------
-add_executable(scene_preview tools/scene_preview/main.cpp)
-# The preview reads the persisted scene-label preference from assistant.json,
-# so offline preview renders exactly what the desktop would. klina_voice
-# supplies LoadAudioEnvelope, the same parser the desktop player uses, so
-# voice-locked playback comes from the product path rather than a reader
-# written for the preview.
-target_link_libraries(scene_preview PRIVATE hologram klina_intelligence
-                                             klina_ipc klina_voice)
-assistant_enable_warnings(scene_preview)
 
 # ---------------------------------------------------------------------------
 # macOS speech helper: a signed .app bundle so LaunchServices/TCC can grant

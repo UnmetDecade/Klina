@@ -27,8 +27,16 @@ struct ReconciliationReport
     // Entries that claim more than the stores prove, or that cannot reach
     // Ready. Any entry here keeps the write gate closed.
     std::vector<domain::AttemptId> inconsistent;
+    // True only when the check ran to completion and its resolution writes
+    // were committed. A failed check or a failed COMMIT is not "clean" even
+    // when no inconsistent rows were observed.
+    bool checked = false;
+    bool persisted = false;
+    // Populated when the reconciliation transaction could not be committed.
+    // Kept separate from inconsistent so the original evidence is not lost.
+    std::string persistence_error;
 
-    bool Clean() const { return inconsistent.empty(); }
+    bool Clean() const { return checked && persisted && inconsistent.empty(); }
 };
 
 // Durable stores: audit repository, command journal, saga recovery
@@ -122,8 +130,13 @@ public:
         const domain::ConversationMessage& message) override;
     std::optional<domain::ConversationSession> FindSession(
         const domain::SessionId& session_id) const override;
+    common::Result<void> UpdateSessionTitle(
+        const domain::SessionId& session_id, std::string title) override;
     std::vector<domain::ConversationMessage> ListMessages(
         const domain::SessionId& session_id, std::size_t limit) const override;
+    bool HasTurnMessage(const domain::SessionId& session_id,
+                        const domain::TurnId& turn_id,
+                        domain::MessageRole role) const override;
 
     // domain::IMemoryStore.
     common::Result<void> Save(const domain::MemoryRecord& record) override;
@@ -135,6 +148,8 @@ public:
         domain::MemoryKind kind, const std::string& key) const override;
     std::vector<domain::MemoryRecord> ListByOwner(
         const domain::PrincipalId& owner_id, std::size_t limit) const override;
+    std::vector<domain::MemoryRecord> ListCandidates(
+        const domain::MemoryQuery& query) const override;
     common::Result<void> Erase(const domain::MemoryId& memory_id) override;
     common::Result<void> Touch(const std::vector<domain::MemoryId>& ids,
                                common::Timestamp now) override;
@@ -181,7 +196,10 @@ public:
 
     common::Result<void> Begin();
     common::Result<void> Commit();
-    void Rollback();
+    // Returns the ROLLBACK error when the attempt fails. Callers that cannot
+    // act on it may ignore the result, but the transaction keeps its active
+    // state whenever SQLite still reports an open transaction.
+    common::Result<void> Rollback();
 
 private:
     SqliteDatabase& m_Database;

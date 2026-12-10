@@ -83,6 +83,12 @@ public:
         // rollback path) PollStreamEvents returns nothing and the turn uses
         // the buffered JSON contract.
         std::shared_ptr<TurnStreamHub> stream_hub;
+        // Optional session-title write path. The composition root supplies
+        // ConversationManager::RenameSession; an empty function makes
+        // RenameSession return Unavailable.
+        std::function<common::Result<void>(const domain::SessionId&,
+                                           const std::string&)>
+            session_renamer;
     };
 
     explicit DaemonService(Dependencies dependencies);
@@ -107,6 +113,11 @@ public:
         const client::SubmitTurnRequest& request) override;
 
     common::Result<void> CancelTask(domain::TaskId task_id) override;
+
+    // Renames one conversation session through the supplied session_renamer.
+    // Fails closed when no renamer is configured.
+    common::Result<void> RenameSession(const std::string& session_id,
+                                       const std::string& title);
 
     void PollEvents(const client::EventBatchSink& sink,
                     std::size_t max_events) const override;
@@ -134,7 +145,8 @@ public:
     // RecoveryRequired and queues one failure event per task. Call once,
     // before Start() and before any SubmitTurn; a second call is a no-op and
     // SubmitTurn is refused until it has completed.
-    std::vector<domain::AgentTask> RecoverUnfinished();
+    std::vector<domain::AgentTask> RecoverUnfinished(
+        std::vector<domain::AgentTask>* persistence_failures = nullptr);
 
 private:
     struct Job
@@ -177,6 +189,9 @@ private:
     std::size_t m_MaxQueuedTurns;
     std::chrono::milliseconds m_ShutdownGrace;
     std::shared_ptr<TurnStreamHub> m_StreamHub;
+    std::function<common::Result<void>(const domain::SessionId&,
+                                       const std::string&)>
+        m_SessionRenamer;
 
     mutable std::mutex m_Mutex;
     mutable std::deque<client::ClientEvent> m_Events;

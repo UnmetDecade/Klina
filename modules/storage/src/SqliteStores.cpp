@@ -171,7 +171,7 @@ SqliteTransaction::SqliteTransaction(SqliteDatabase& database)
 
 SqliteTransaction::~SqliteTransaction()
 {
-    Rollback();
+    static_cast<void>(Rollback());
 }
 
 Result<void> SqliteTransaction::Begin()
@@ -191,17 +191,21 @@ Result<void> SqliteTransaction::Commit()
         return Result<void>::Ok();
     }
     const Result<void> committed = m_Database.Exec("COMMIT;");
-    m_Active = false;
+    // A failed COMMIT does not tell us whether SQLite kept the transaction
+    // open. Ask the connection instead of assuming either outcome.
+    m_Active = sqlite3_get_autocommit(m_Database.Handle()) == 0;
     return committed;
 }
 
-void SqliteTransaction::Rollback()
+Result<void> SqliteTransaction::Rollback()
 {
-    if (m_Active)
+    if (!m_Active)
     {
-        static_cast<void>(m_Database.Exec("ROLLBACK;"));
-        m_Active = false;
+        return Result<void>::Ok();
     }
+    const Result<void> rolled = m_Database.Exec("ROLLBACK;");
+    m_Active = sqlite3_get_autocommit(m_Database.Handle()) == 0;
+    return rolled;
 }
 
 SqliteStores::SqliteStores(std::shared_ptr<SqliteDatabase> database)
@@ -1088,6 +1092,7 @@ ReconciliationReport SqliteStores::ReconcileStartup()
         report.inconsistent.push_back(domain::AttemptId());
         return report;
     }
+    report.checked = true;
 
     struct Pending
     {
@@ -1105,6 +1110,7 @@ ReconciliationReport SqliteStores::ReconcileStartup()
             "WHERE state != ? ORDER BY created_at;");
         if (!select.ok())
         {
+            report.checked = false;
             report.inconsistent.push_back(domain::AttemptId());
             return report;
         }
@@ -1213,11 +1219,20 @@ ReconciliationReport SqliteStores::ReconcileStartup()
 
     if (report.inconsistent.empty())
     {
-        static_cast<void>(transaction.Commit());
+        const Result<void> committed = transaction.Commit();
+        report.persisted = committed.ok();
+        if (!committed.ok())
+        {
+            report.persistence_error = committed.GetError().message;
+        }
     }
     else
     {
-        transaction.Rollback();
+        const Result<void> rolled = transaction.Rollback();
+        if (!rolled.ok())
+        {
+            report.persistence_error = rolled.GetError().message;
+        }
     }
     return report;
 }
@@ -1894,6 +1909,41 @@ std::optional<domain::ConversationSession> SqliteStores::FindSession(
     return session;
 }
 
+common::Result<void> SqliteStores::UpdateSessionTitle(
+    const domain::SessionId& session_id, std::string title)
+{
+    if (session_id.IsNil())
+    {
+        return Result<void>::Err(MakeError(ErrorCode::InvalidArgument,
+                                           "session id is required"));
+    }
+    std::lock_guard<std::mutex> lock(m_Database->Mutex());
+    Statement statement(
+        m_Database->Handle(),
+        "UPDATE sessions SET title = ?, updated_at = ? WHERE session_id = ?;");
+    if (!statement.ok())
+    {
+        return Result<void>::Err(
+            statement.ErrorFor("session title update prepare"));
+    }
+    statement.BindText(1, title);
+    statement.BindInt(2, UnixMillis(common::Now()));
+    statement.BindText(3, IdText(session_id));
+    if (statement.Step() != SQLITE_DONE)
+    {
+        return Result<void>::Err(MakeError(
+            ErrorCode::Internal,
+            std::string("sqlite session update: ")
+                + sqlite3_errmsg(m_Database->Handle())));
+    }
+    if (sqlite3_changes(m_Database->Handle()) == 0)
+    {
+        return Result<void>::Err(
+            MakeError(ErrorCode::NotFound, "session does not exist"));
+    }
+    return Result<void>::Ok();
+}
+
 std::vector<domain::ConversationMessage> SqliteStores::ListMessages(
     const domain::SessionId& session_id, std::size_t limit) const
 {
@@ -1901,10 +1951,15 @@ std::vector<domain::ConversationMessage> SqliteStores::ListMessages(
     std::lock_guard<std::mutex> lock(m_Database->Mutex());
     Statement statement(
         m_Database->Handle(),
+        // rowid is the insertion order of this append-only table, so it keeps
+        // a user message ahead of the assistant reply even when both rows
+        // share a millisecond timestamp. A random message_id tie-break would
+        // scramble the turn's chronology.
         "SELECT message_id, session_id, turn_id, role, text, created_at FROM "
-        "(SELECT message_id, session_id, turn_id, role, text, created_at FROM "
-        "messages WHERE session_id = ? ORDER BY created_at DESC, "
-        "message_id DESC LIMIT ?) ORDER BY created_at ASC, message_id ASC;");
+        "(SELECT message_id, session_id, turn_id, role, text, created_at, "
+        "rowid AS insertion_order FROM messages WHERE session_id = ? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ?) "
+        "ORDER BY created_at ASC, insertion_order ASC;");
     if (!statement.ok())
     {
         return messages;
@@ -1931,6 +1986,29 @@ std::vector<domain::ConversationMessage> SqliteStores::ListMessages(
         messages.push_back(std::move(message));
     }
     return messages;
+}
+
+bool SqliteStores::HasTurnMessage(const domain::SessionId& session_id,
+                                  const domain::TurnId& turn_id,
+                                  domain::MessageRole role) const
+{
+    if (session_id.IsNil() || turn_id.IsNil())
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_Database->Mutex());
+    Statement statement(
+        m_Database->Handle(),
+        "SELECT 1 FROM messages WHERE session_id = ? AND turn_id = ? "
+        "AND role = ? LIMIT 1;");
+    if (!statement.ok())
+    {
+        return false;
+    }
+    statement.BindText(1, IdText(session_id));
+    statement.BindText(2, IdText(turn_id));
+    statement.BindInt(3, static_cast<std::int64_t>(role));
+    return statement.Step() == SQLITE_ROW;
 }
 
 namespace
@@ -2221,6 +2299,62 @@ std::vector<domain::MemoryRecord> SqliteStores::ListByOwner(
     statement.BindText(1, IdText(owner_id));
     statement.BindInt(2, static_cast<std::int64_t>(limit));
     std::vector<domain::MemoryRecord> records;
+    while (statement.Step() == SQLITE_ROW)
+    {
+        records.push_back(MemoryFromRow(statement));
+    }
+    return records;
+}
+
+std::vector<domain::MemoryRecord> SqliteStores::ListCandidates(
+    const domain::MemoryQuery& query) const
+{
+    std::vector<domain::MemoryRecord> records;
+    if (query.owner_id.IsNil() || query.limit == 0)
+    {
+        return records;
+    }
+    std::lock_guard<std::mutex> lock(m_Database->Mutex());
+    // Narrowing stays in SQL so recall never loads an owner's full history:
+    // expiry, rejection and supersession are decided by the store, while
+    // approval and scoring remain manager policy.
+    std::string sql = std::string("SELECT ") + kMemoryColumns
+        + " FROM memory_records m WHERE m.owner_id = ?"
+          " AND (m.expires_at = 0 OR m.expires_at > ?)"
+          " AND m.validation_status != ?"
+          " AND NOT EXISTS (SELECT 1 FROM memory_records s"
+          "                 WHERE s.supersedes = m.memory_id)";
+    if (!query.include_unverified)
+    {
+        sql += " AND m.validation_status != ?";
+    }
+    if (!query.project_id.empty())
+    {
+        sql += " AND (m.project_id = '' OR m.project_id = ?)";
+    }
+    sql += " ORDER BY m.updated_at DESC, m.memory_id DESC LIMIT ? OFFSET ?;";
+
+    Statement statement(m_Database->Handle(), sql.c_str());
+    if (!statement.ok())
+    {
+        return records;
+    }
+    int index = 1;
+    statement.BindText(index++, IdText(query.owner_id));
+    statement.BindInt(index++, UnixMillis(query.now));
+    statement.BindInt(index++, static_cast<std::int64_t>(
+                               domain::MemoryValidation::Rejected));
+    if (!query.include_unverified)
+    {
+        statement.BindInt(index++, static_cast<std::int64_t>(
+                                   domain::MemoryValidation::Unverified));
+    }
+    if (!query.project_id.empty())
+    {
+        statement.BindText(index++, query.project_id);
+    }
+    statement.BindInt(index++, static_cast<std::int64_t>(query.limit));
+    statement.BindInt(index++, static_cast<std::int64_t>(query.offset));
     while (statement.Step() == SQLITE_ROW)
     {
         records.push_back(MemoryFromRow(statement));

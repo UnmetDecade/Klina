@@ -6,6 +6,7 @@
 
 #include "klina/common/Result.h"
 #include "klina/domain/Agent.h"
+#include "klina/domain/Usage.h"
 #include "klina/domain/ids.h"
 
 namespace klina::intelligence
@@ -17,11 +18,18 @@ struct LLMRequest
     std::size_t max_output_tokens = 512;
 };
 
+// Usage types live in the domain because they travel on AgentPlan and turn
+// statistics, not only inside a provider implementation.
+using domain::TokenUsage;
+using domain::UsageSource;
+using domain::UsageSourceName;
+
 struct LLMCompletion
 {
     std::string text;
-    // Provider-reported usage. The gateway enforces the turn budget on it.
-    std::size_t tokens_used = 0;
+    // Provider-reported usage when the response carried it, otherwise an
+    // explicitly marked local estimate, otherwise Unknown.
+    TokenUsage usage;
 };
 
 // A model provider is an external, untrusted dependency. It receives text
@@ -68,6 +76,9 @@ struct PlanProposal
 {
     std::string reply;
     std::string rationale;
+    // Usage reported (or explicitly estimated) for the call that produced
+    // this proposal. It travels onto AgentPlan for task/turn statistics.
+    TokenUsage usage;
     // Serialized JSON object for the additive `payload.presentation` key. The
     // producer only checks shape and size; the renderer validates the schema
     // and falls back to the local compiler on any problem.

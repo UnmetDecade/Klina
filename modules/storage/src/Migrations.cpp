@@ -18,7 +18,7 @@ struct Migration
     const char* sql;
 };
 
-constexpr std::array<Migration, 7> kMigrations = {{
+constexpr std::array<Migration, 8> kMigrations = {{
     {1,
      R"sql(
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -208,6 +208,14 @@ CREATE INDEX IF NOT EXISTS command_records_by_created
     ON command_records (created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS agent_events_by_kind_created
     ON agent_events (kind, created_at DESC, event_id DESC);
+)sql"},
+    {8,
+     R"sql(
+-- Candidate narrowing for recall. Expiry, rejection and supersession are
+-- applied in the query; this index keeps the owner's valid rows in the
+-- store's pagination order. Additive: no row is rewritten.
+CREATE INDEX IF NOT EXISTS memory_recall_candidates
+    ON memory_records (owner_id, updated_at DESC, memory_id DESC);
 )sql"},
 }};
 

@@ -99,21 +99,11 @@ modules/console/include/klina/console/
 生命周期不是设备操作，因此不经过 `ToolExecutor`；它仍走类型化 IPC，且每次操作都有
 审计行与幂等键，不能从 Console 直接触碰作品文件。
 
-### 6.2 回答后行为（experience）
+### 6.2 回答后行为（已退役）
 
-“回答结束后：标准待机 / 自由探索”是桌面端策略，但设置页在 Console。它复用既有的
-配置簿与文件通道，没有新增执行路径：
-
-| 环节 | 行为 |
-| --- | --- |
-| 读取 | `GET /api/assistant/settings` 的 `experience` 块：模式、revision、超时、灵敏度、速度、冲刺、反转 Y、碰撞开关 |
-| 写入 | `POST {"action":"experience", ...}` 校验类型与范围；非法值返回 `invalid_experience`，不写配置 |
-| 持久化 | 与外观共用 `assistant.json`；配置簿 revision 单调递增，重启后保持 |
-| 回执 | 桌面端应用后写 `experience_applied.json`（revision、mode、心跳）；Console 读它显示三种状态 |
-| 状态 | 新鲜且 revision/mode 匹配 = 已生效；超过 15 s 无心跳 = 未连接（“设置已保存，桌面端下次连接时生效”）；revision 不匹配 = 已连接但未应用 |
-
-设置只改变**下一次回答结束**的行为；正在说话的回合一概不打断。开启探索而当前空闲时
-不会凭空造场景；没有场景的回答仍回到标准待机。
+“回答结束后：标准待机 / 自由探索”随原生场景管线一起退役：桌面端现在固定回到
+标准待机，`assistant.json` 里的 `experience` 块不再影响桌面行为。设置页的入口
+在 Console 清理时一并移除。
 
 ## 7. 不变量
 

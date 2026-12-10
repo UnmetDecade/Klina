@@ -65,8 +65,21 @@ public:
         const ConversationMessage& message) = 0;
     virtual std::optional<ConversationSession> FindSession(
         const SessionId& session_id) const = 0;
+    // Renames an existing session. Implementations must fail with NotFound
+    // for an unknown id and must not alter created_at.
+    virtual common::Result<void> UpdateSessionTitle(
+        const SessionId& session_id, std::string title) = 0;
     virtual std::vector<ConversationMessage> ListMessages(
         const SessionId& session_id, std::size_t limit) const = 0;
+    // True when this turn already has a message in that role. A turn has at
+    // most one user utterance and one final assistant reply; the daemon uses
+    // this to keep turn recording idempotent across restarts, because its
+    // in-memory "already recorded" set does not survive a restart and an
+    // idempotent resubmission of a terminal task would otherwise append the
+    // same messages again.
+    virtual bool HasTurnMessage(const SessionId& session_id,
+                                const TurnId& turn_id,
+                                MessageRole role) const = 0;
 };
 
 } // namespace klina::domain

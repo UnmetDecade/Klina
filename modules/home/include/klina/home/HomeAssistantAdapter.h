@@ -27,6 +27,13 @@ namespace klina::home
 //    failure after sending as UnknownOutcome;
 //  * a 2xx is confirmed only after a verification read shows the requested
 //    state.
+
+// A fan/light reports a quantized value (for example 66% for an 80% request).
+// Accept exactly one device step of error, and never "any powered value"; when
+// the step is unknown only an exact match succeeds. Exposed for tests so the
+// tolerance is verifiable without an HTTP server.
+bool PercentageWithinOneStep(int requested, int reported, double step);
+
 class HomeAssistantAdapter final : public IHomeGateway
 {
 public:
@@ -44,16 +51,22 @@ public:
     common::Result<DeviceState> GetState(
         const domain::DeviceId& device_id) override;
     HomeWriteOutcome SetPower(
-        const domain::DeviceId& device_id, bool on) override;
+        const domain::DeviceId& device_id, bool on,
+        const domain::CancellationToken* cancellation = nullptr) override;
     HomeWriteOutcome SetBrightness(
-        const domain::DeviceId& device_id, int percent) override;
+        const domain::DeviceId& device_id, int percent,
+        const domain::CancellationToken* cancellation = nullptr) override;
 
 private:
     HomeWriteOutcome Write(const domain::DeviceId& device_id,
                            const char* service, int brightness_percent,
-                           bool has_brightness);
-    HomeWriteOutcome VerifyPower(const Device& device, bool on);
-    HomeWriteOutcome VerifyBrightness(const Device& device, int percent);
+                           bool has_brightness,
+                           const domain::CancellationToken* cancellation);
+    HomeWriteOutcome VerifyPower(const Device& device, bool on,
+                                 const domain::CancellationToken* cancellation);
+    HomeWriteOutcome VerifyBrightness(
+        const Device& device, int percent,
+        const domain::CancellationToken* cancellation);
     HomeWriteOutcome Failure(common::Error error, domain::FailureClass failure,
                              bool bytes_written, bool provably_unsent,
                              std::string evidence) const;

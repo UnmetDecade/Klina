@@ -272,6 +272,9 @@ common::Result<std::string> DaemonIpcHandler::Handle(
         // Lifecycle is a small metadata write; it must not queue behind a
         // long turn on the main socket.
         case protocol::IpcKind::VisualProjectLifecycle:
+        // Renaming is a short metadata write; it must not queue behind a
+        // long turn on the main socket.
+        case protocol::IpcKind::RenameSession:
             break;
         default:
             return common::Result<std::string>::Err(common::MakeError(
@@ -440,6 +443,27 @@ common::Result<std::string> DaemonIpcHandler::Handle(
     }
     case protocol::IpcKind::MemoryCommand:
         return HandleMemory(request.payload_json);
+    case protocol::IpcKind::RenameSession:
+    {
+        const auto decoded =
+            protocol::DecodeRenameSessionPayload(request.payload_json);
+        if (!decoded.ok())
+        {
+            return common::Result<std::string>::Err(decoded.GetError());
+        }
+        const common::Result<void> renamed = m_Service.RenameSession(
+            decoded.Value().session_id, decoded.Value().title);
+        if (!renamed.ok())
+        {
+            return common::Result<std::string>::Err(renamed.GetError());
+        }
+        common::JsonValue::Object root;
+        root["session_id"] = common::JsonValue(decoded.Value().session_id);
+        root["title"] = common::JsonValue(decoded.Value().title);
+        root["renamed"] = common::JsonValue(true);
+        return common::Result<std::string>::Ok(
+            common::JsonValue(std::move(root)).Dump());
+    }
     case protocol::IpcKind::ReadVisualProjectFile:
         return HandleVisualProjectFile(request.payload_json);
     case protocol::IpcKind::ReindexVisualProjects:
@@ -674,6 +698,7 @@ common::Result<std::string> DaemonIpcHandler::HandleMemory(
         options.project_id = body.StringOr("project_id", std::string());
         options.include_unverified =
             body.BoolOr("include_unverified", true);
+        options.trace = body.BoolOr("trace", false);
         const common::Result<memory::MemoryRecallResult> recalled =
             m_Memory->RecallWithStats(
                 m_MemoryPrincipal, body.StringOr("query", std::string()),
@@ -695,7 +720,38 @@ common::Result<std::string> DaemonIpcHandler::HandleMemory(
             recalled.Value().stats.bytes));
         stats["elapsed_us"] =
             common::JsonValue(recalled.Value().stats.elapsed_us);
+        stats["pages"] = common::JsonValue(static_cast<std::int64_t>(
+            recalled.Value().stats.pages));
+        stats["not_approved"] = common::JsonValue(static_cast<std::int64_t>(
+            recalled.Value().stats.not_approved));
+        stats["wrong_project"] = common::JsonValue(static_cast<std::int64_t>(
+            recalled.Value().stats.wrong_project));
+        stats["no_match"] = common::JsonValue(static_cast<std::int64_t>(
+            recalled.Value().stats.no_match));
         common::JsonValue::Object root = document.Members();
+        if (options.trace)
+        {
+            common::JsonValue::Array trace;
+            for (const memory::MemoryRecallTrace& entry
+                 : recalled.Value().trace)
+            {
+                common::JsonValue::Object item;
+                item["memory_id"] = common::JsonValue(
+                    entry.memory_id.Value().ToString());
+                item["score"] =
+                    common::JsonValue(static_cast<std::int64_t>(entry.score));
+                item["source"] = common::JsonValue(
+                    std::string(klina::domain::MemorySourceName(entry.source)));
+                item["returned"] = common::JsonValue(entry.returned);
+                if (!entry.filter.empty())
+                {
+                    item["filter"] = common::JsonValue(entry.filter);
+                }
+                trace.emplace_back(std::move(item));
+            }
+            root["trace"] =
+                common::JsonValue(std::move(trace));
+        }
         root["stats"] = common::JsonValue(std::move(stats));
         return common::Result<std::string>::Ok(
             common::JsonValue(std::move(root)).Dump());

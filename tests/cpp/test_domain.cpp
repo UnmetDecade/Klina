@@ -1,9 +1,12 @@
 #include "doctest.h"
 
+#include <chrono>
 #include <string>
 
 #include "klina/domain/AgentTask.h"
+#include "klina/domain/Cancellation.h"
 
+using klina::domain::CancellationToken;
 using klina::domain::IsTerminalTaskStatus;
 using klina::domain::TaskEventKind;
 using klina::domain::TaskEventKindName;
@@ -60,4 +63,31 @@ TEST_CASE("Existing task event names remain stable")
           == "agent_process_exited");
     CHECK(std::string(TaskEventKindName(TaskEventKind::AgentProcessCrashed))
           == "agent_process_crashed");
+}
+
+TEST_CASE("Cancellation tokens stop polling without claiming a rollback")
+{
+    CancellationToken token;
+    CHECK_FALSE(token.IsCancellationRequested());
+    CHECK_FALSE(token.StopRequested());
+    CHECK_FALSE(token.SleepFor(std::chrono::milliseconds(10)));
+
+    token.Request();
+    CHECK(token.IsCancellationRequested());
+    CHECK(token.StopRequested());
+    // An already-cancelled token never sleeps the full interval.
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(token.SleepFor(std::chrono::seconds(5)));
+    CHECK(std::chrono::steady_clock::now() - started
+          < std::chrono::seconds(1));
+
+    // A deadline is an independent stop signal derived from the clock.
+    CancellationToken limited;
+    CHECK_FALSE(limited.HasDeadline());
+    limited.SetDeadline(std::chrono::steady_clock::now()
+                        - std::chrono::milliseconds(1));
+    CHECK(limited.HasDeadline());
+    CHECK(limited.IsDeadlineExceeded());
+    CHECK(limited.StopRequested());
+    CHECK_FALSE(limited.IsCancellationRequested());
 }

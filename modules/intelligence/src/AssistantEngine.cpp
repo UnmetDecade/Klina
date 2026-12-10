@@ -1,5 +1,7 @@
 #include "klina/intelligence/AssistantEngine.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -10,14 +12,19 @@ namespace klina::intelligence
 namespace
 {
 
-constexpr std::size_t kMaxEngineSteps = 4;
+bool LimitReached(std::size_t limit, std::size_t used)
+{
+    return limit != 0 && used >= limit;
+}
 
 } // namespace
 
 AssistantEngine::AssistantEngine(std::shared_ptr<IAssistantBrain> brain,
-                                 std::shared_ptr<IAgentExecutor> executor)
+                                 std::shared_ptr<IAgentExecutor> executor,
+                                 EngineLimits limits)
     : m_Brain(std::move(brain))
     , m_Executor(std::move(executor))
+    , m_Limits(limits)
 {
 }
 
@@ -36,12 +43,48 @@ common::Result<EngineOutcome> AssistantEngine::Run(
     brain_request.context = request.context;
     brain_request.tools = request.tools;
 
+    const auto started = std::chrono::steady_clock::now();
+    std::size_t tool_calls = 0;
+
     EngineOutcome outcome;
     outcome.brain_name = m_Brain == nullptr ? "integrated" : m_Brain->Name();
     outcome.executor_name = m_Executor->Name();
+    outcome.stop_reason = EngineStopReason::Completed;
 
-    for (std::size_t step = 0; step < kMaxEngineSteps; ++step)
+    for (std::size_t step = 0;; ++step)
     {
+        // Bounds stop a runaway loop between rounds. They never change the
+        // result of a round that already finished normally: the completion
+        // check below runs first for that round.
+        // A zero iteration bound still has an absolute safety ceiling so a
+        // misconfigured brain cannot spin forever.
+        const std::size_t iteration_limit = m_Limits.max_model_iterations == 0
+            ? 64
+            : m_Limits.max_model_iterations;
+        if (LimitReached(iteration_limit, step))
+        {
+            outcome.stop_reason = EngineStopReason::ModelIterationLimit;
+            break;
+        }
+        if (m_Limits.wall_clock_budget.count() > 0
+            && std::chrono::steady_clock::now() - started
+                >= m_Limits.wall_clock_budget)
+        {
+            outcome.stop_reason = EngineStopReason::WallClockLimit;
+            break;
+        }
+        if (LimitReached(m_Limits.max_tool_calls, tool_calls))
+        {
+            outcome.stop_reason = EngineStopReason::ToolCallLimit;
+            break;
+        }
+        if (m_Limits.max_total_tokens != 0 && outcome.usage.Known()
+            && outcome.usage.KnownTotal() >= m_Limits.max_total_tokens)
+        {
+            outcome.stop_reason = EngineStopReason::TokenLimit;
+            break;
+        }
+
         BrainDecision decision;
         if (m_Brain != nullptr)
         {
@@ -54,6 +97,7 @@ common::Result<EngineOutcome> AssistantEngine::Run(
             }
             decision = std::move(thought.Value());
         }
+        outcome.usage.Accumulate(decision.usage);
 
         common::Result<ExecutorResult> executed = m_Executor->Execute(
             ExecutorRequest{brain_request, decision});
@@ -69,6 +113,12 @@ common::Result<EngineOutcome> AssistantEngine::Run(
                 "executor reported performed actions but also returned "
                 "pending calls"));
         }
+        outcome.usage.Accumulate(result.usage);
+        // The built-in executor mirrors decision.actions into
+        // pending_actions; count each proposal once. An integrated executor
+        // that already performed its own calls reports them here instead.
+        tool_calls += std::max(decision.actions.size(),
+                               result.pending_actions.size());
 
         outcome.reply =
             result.reply.empty() ? decision.reply : result.reply;
@@ -89,14 +139,16 @@ common::Result<EngineOutcome> AssistantEngine::Run(
             && !result.done && !result.observations.empty();
         if (!can_continue)
         {
-            return common::Result<EngineOutcome>::Ok(std::move(outcome));
+            outcome.stop_reason = EngineStopReason::Completed;
+            break;
         }
         brain_request.observations = std::move(result.observations);
     }
 
-    return common::Result<EngineOutcome>::Err(common::MakeError(
-        common::ErrorCode::Unavailable,
-        "agent exceeded the maximum number of steps"));
+    // A bound reached between rounds still returns the last successful round
+    // with a structured reason; it is not an error and no side effect is
+    // rolled back.
+    return common::Result<EngineOutcome>::Ok(std::move(outcome));
 }
 
 std::string PendingToolsExecutor::Name() const

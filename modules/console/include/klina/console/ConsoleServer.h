@@ -86,15 +86,25 @@ private:
     ConsoleResponse RouteDeviceControl(const std::string& path,
                                        const ConsoleRequest& request);
     ConsoleResponse RouteMemory(const ConsoleRequest& request);
+    // POST /api/knowledge/cards/<id>[/update|/archive|/restore|
+    // /versions/<n>/restore]. Same-origin JSON only; writes stay under the
+    // runtime knowledge directory.
+    ConsoleResponse RouteKnowledge(const std::string& path,
+                                   const ConsoleRequest& request);
     ConsoleResponse RouteVisualLifecycle(const std::string& artifact_id,
                                          const ConsoleRequest& request);
     ConsoleResponse RouteHomeSetup(const ConsoleRequest& request);
     ConsoleResponse RouteAssistantSettings(const ConsoleRequest& request);
     ConsoleResponse RouteAssistantTurn(const ConsoleRequest& request);
     ConsoleResponse RespondTurnJob(const std::string& job_id);
+    // Serves one file under web_root/assets. Only regular files inside the
+    // canonical web root are readable; `..`, absolute paths and symlinks are
+    // rejected before the response is built.
+    ConsoleResponse ServeStatic(const std::string& relative);
 
     ConsoleServerOptions m_Options;
     std::string m_IndexHtml;
+    std::string m_WebRoot;
 
     std::atomic<bool> m_Running{false};
     std::atomic<bool> m_Stop{false};

@@ -23,7 +23,7 @@ L7 是用户唯一直接接触的进程 `klina_assistant`：它不思考、不�
 assistant/apps/assistant/
   main.cpp  AssistantApp  AssistantWindow  AssistantState
   DefaultAssistant  InProcessAssistantClient
-  InteractionSession  TurnService  ReplyHonesty  ExplorationCamera
+  InteractionSession  TurnService  ReplyHonesty
   control/     DeviceSimulator  HomeController
   perception/  MicrophoneVoice  VoiceEvent  VoicePerception
   skills/      Skill  SkillRouter  LightSkill  ToolLightSkill  WeatherSkill
@@ -52,68 +52,22 @@ AssistantApp ── AssistantWindow（窗口与 GL 视图）
 
 ## 4. 回合状态机
 
-`InteractionSession` 驱动六个阶段，其中**探索**是回答后的可选停留：
+`InteractionSession` 驱动五个阶段：
 
 ```text
-待机 ──唤醒/按键──▶ 听 ──说完──▶ 思考 ──首个结果──▶ 说
+待机 ──唤醒/按键──▶ 听 ──说完──▶ 思考 ──首个结果──▶ 说 ──追问窗口（2 s）──▶ 待机
   ▲                    │              │               │
-  │                    └── 超时/取消 ─┘               ├─ 标准模式：追问窗口（2 s）─▶ 待机
-  │                                                   └─ 自由探索：EXPLORING
-  │                                                          │
-  │                                    语音唤醒 ◀────────────┤
-  │                                    300 s 无操作 / 切回标准 ┘
-  └──────────────────────────────────────────────────────────┘
+  │                    └── 超时/取消 ─┘               │
+  └───────────────────────────────────────────────────┘
 ```
 
 规则：
 
 - **听**阶段由 VAD 决定结束，不用固定计时。
-- **思考**阶段一旦拿到首句台词就进入**说**，不等整段场景完成。
-- 标准模式下答完保留约 2 秒追问窗口，再回待机。
-- 自由探索只对一个**已安装且编译成功**的场景生效；没有场景就走标准待机，
-  不造空探索。答完之后 TTS 不被打断，说完才进入 `EXPLORING`。
-- `EXPLORING` 中的有效操作（鼠标实际位移 ≥2 px、WASD/Space/Ctrl/Shift、滚轮、
-  拾取/选中）重置 300 s 单调时钟；窗口失焦继续计时。到期回待机，先释放鼠标捕获、
-  清空按键，再销毁相机。
-- 探索中语音输入优先：唤醒直接切到**听**，不需要先退出探索。
+- **思考**阶段一旦拿到首句台词就进入**说**，不等整段场景或作品完成。
+- 答完保留约 2 秒追问窗口，再回待机。
 - 任意阶段可被打断：打断会取消当前回合并回到**听**。
-
-### 4.1 回答后行为的配置缝
-
-Console 把“回答结束后”写进 `assistant.json` 的 `experience` 块；桌面端在读取外观
-配置的同一处应用它（`AssistantWindow.cpp:795`）：
-
-- `post_answer_mode = standard|exploration`，可选 `enabled` 开关；
-- 探索参数：300 s 超时（钳制 30–3600）、鼠标灵敏度、移动速度、冲刺倍率、
-  反转 Y、碰撞开关；
-- 桌面端写下 `experience_applied.json` 回执（revision、mode、心跳时间），
-  Console 据此区分“已生效 / 已保存待连接 / 下次连接生效”；
-- 配置变化只影响**下一次**回答结束；正在播放的语音不会被切断。
-
-### 4.2 探索相机与输入
-
-`ExplorationCamera` 是纯几何类（无窗口依赖，时间由调用方注入）：
-
-| 输入 | 行为 |
-| --- | --- |
-| 鼠标 | yaw/pitch，pitch 钳制 ±85°，灵敏度与反转来自配置 |
-| W/S/A/D | 沿相机朝向的水平前后/左右 |
-| Space / Left Ctrl | 世界上下（升降） |
-| Shift | 冲刺倍率 |
-| 滚轮 | 调整巡航速度 |
-| 点击 | 捕获鼠标；已捕获时拾取准星下的部件 |
-| Esc | 释放鼠标，但不退出探索；点击画面重新捕获 |
-
-加速度 9、阻尼 12，dt 钳制 50 ms；进入时从导演位姿接管（位置不变，朝向延续），
-不重新编译场景。碰撞使用编译后部件的世界 AABB 做球-AABB 推出，边界按场景包围盒
-外扩；速度按主体半径缩放。
-
-### 4.3 HUD 与标签
-
-- 顶部场景名、底部一行控制提示（捕获/未捕获两种文案）、准星下的局部名称或“选中 · …”。
-- 导演的整块标注层**不**继承：那批框是按另一个相机摆的。探索时只保留离相机最近的
-  4 条教学标注，锚点与引线用探索相机重新投影，物体仍在动，标签跟着动。
-- 场景名占用的顶部横带会传给标注布局作为 keep-out，避免标签压在标题上。
+- 发布的作品在答完后留在舞台上供查看，直到下一回合的作品替换它或页面自行关闭。
 
 ## 5. 语音
 
@@ -126,15 +80,15 @@ Console 把“回答结束后”写进 `assistant.json` 的 `experience` 块；�
 | `AudioPlayer` | 顺序播放，支持打断 |
 
 `SpeechSynthesizer` 是接口，两种实现可切换：正常用 Kokoro，环境不满足时退到 `say`。
-**退的是合成引擎，不是场景协议**——画面不会因此降级成 2D。
+**退的是合成引擎，不是呈现通道**——已发布的 Web 作品照常呈现。
 
 切句在 `tts/chunking.py`：按句切块，首句先合成先播，缩短「思考」到「开口」的等待。
 
 ## 6. 诚实性
 
 `ReplyHonesty` 检查回答是否与事实一致：声称做了某事，就必须真的有对应的
-`ToolResult`；场景声称展示了某物，场景文档里就必须真的有。检查失败的答案会被
-改写为如实说明，而不是让用户以为事情已经办成。
+`ToolResult`；声称展示了某物，就必须真的有对应的已发布作品或家居设备舞台。
+检查失败的答案会被改写为如实说明，而不是让用户以为事情已经办成。
 
 这条规则和 L4 的「诊断」是同一原则的两端：不知道就说不知道，没做就说没做。
 
@@ -153,7 +107,7 @@ Console 把“回答结束后”写进 `assistant.json` 的 `experience` 块；�
 
 `frontend/display` 是桌面端唯一的作品运行时，核心与 WKWebView 实现分成两个目标：
 
-- `klina_display`：`DisplayHost`、`ArtifactStore` 适配、后端注册与原生后端。不依赖
+- `klina_display`：`DisplayHost`、`ArtifactStore` 适配与后端注册。不依赖
   WebKit，可注入 Fake 后端做生命周期测试。
 - `klina_display_web`：仅 macOS 构建，`WebDisplayBackend.mm` 内部使用 WKWebView；
   `assistant_ui` 以私有方式链接它，因此 WebKit 不会出现在其他目标的公开接口里。
@@ -203,7 +157,7 @@ Created/Loaded/Activated/Disposed 全部配平。GPU 实时上下文计数在 WK
 1. 桌面端不执行设备写入；有副作用的技能必须走 `ToolCall`。
 2. 只依赖 `IAssistantClient`，不感知传输与大脑实现。
 3. 首句先播，场景后到不阻塞开口。
-4. 回答必须与工具结果、场景内容一致（`ReplyHonesty`）。
+4. 回答必须与工具结果、已呈现的作品一致（`ReplyHonesty`）。
 5. 打断随时可用，打断后状态干净。
 6. Display 的替换只发生在首帧门通过之后；失败必须保留旧画面或显式报错，
    资源计数与生命周期事件不得用估计值填充。

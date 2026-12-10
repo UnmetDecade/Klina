@@ -5,9 +5,9 @@ A per-turn ``budget_guard`` snapshot alone never enforces a total: each
 request starts a paid CLI process and the cap is only visible afterwards.
 This module makes the total an input to the decision:
 
-  * an authorization total must be configured explicitly
-    (``KLINA_BUDGET_TOTAL_USD``); a missing total is *unknown*, never 0 and
-    never unlimited;
+  * an authorization total may be configured explicitly
+    (``KLINA_BUDGET_TOTAL_USD``); an unset total means unlimited: calls are
+    allowed and still recorded, but no cap is enforced;
   * every paid request must take a reservation (hold) against the same
     on-disk ledger, under an exclusive file lock, so concurrent requests and
     separate bridge processes share one remaining amount;
@@ -173,19 +173,18 @@ class BudgetLedger:
             self._unlock(descriptor)
 
     def preflight(self, *, reserve_usd, turn_id="", token=None):
-        """Take a reservation or raise BudgetBlocked before any spend."""
-        if self.total_usd is None or self.total_usd <= 0.0:
-            raise BudgetBlocked(
-                "budget_total_unset",
-                "未配置已授权的付费总预算（KLINA_BUDGET_TOTAL_USD），"
-                "已拒绝付费调用",
-                _view(_empty(None, 0.0)))
+        """Take a reservation or raise BudgetBlocked before any spend.
+
+        An unset total means unlimited: the hold is recorded for accounting,
+        but no cap, exhaustion, or unsettled-cost check is applied.
+        """
         reserve = _number(reserve_usd)
         if reserve is None or reserve <= 0.0:
             raise BudgetBlocked(
                 "budget_reserve_invalid",
                 "单次调用预留金额无效，已拒绝付费调用",
                 _view(_empty(self.total_usd, 0.0)))
+        unlimited = self.total_usd is None
         descriptor, state = self._locked_state()
         try:
             if state.get("total_usd") != self.total_usd:
@@ -193,26 +192,27 @@ class BudgetLedger:
                     {"at": _now_iso(), "total_usd": self.total_usd})
                 state["total_usd"] = self.total_usd
             view = _view(state)
-            if view["unsettled_count"]:
-                raise BudgetBlocked(
-                    "budget_unsettled",
-                    "存在费用未知的未结算回合（{} 笔，预留 ${:.6f}）；"
-                    "未知费用不得当作 0，需先对账".format(
-                        view["unsettled_count"], view["unsettled_usd"]),
-                    view)
-            remaining = view["remaining_usd"]
-            if remaining is None or remaining <= 0.0:
-                raise BudgetBlocked(
-                    "budget_exhausted",
-                    "已授权预算已用尽（已承诺 ${:.6f} / 总预算 ${:.6f}）".format(
-                        view["committed_usd"], view["total_usd"]),
-                    view)
-            if reserve > remaining + 1e-9:
-                raise BudgetBlocked(
-                    "budget_reserve_exceeds_remaining",
-                    "剩余预算 ${:.6f} 小于单次预留 ${:.6f}，已拒绝付费调用".format(
-                        remaining, reserve),
-                    view)
+            if not unlimited:
+                if view["unsettled_count"]:
+                    raise BudgetBlocked(
+                        "budget_unsettled",
+                        "存在费用未知的未结算回合（{} 笔，预留 ${:.6f}）；"
+                        "未知费用不得当作 0，需先对账".format(
+                            view["unsettled_count"], view["unsettled_usd"]),
+                        view)
+                remaining = view["remaining_usd"]
+                if remaining is None or remaining <= 0.0:
+                    raise BudgetBlocked(
+                        "budget_exhausted",
+                        "已授权预算已用尽（已承诺 ${:.6f} / 总预算 ${:.6f}）".format(
+                            view["committed_usd"], view["total_usd"]),
+                        view)
+                if reserve > remaining + 1e-9:
+                    raise BudgetBlocked(
+                        "budget_reserve_exceeds_remaining",
+                        "剩余预算 ${:.6f} 小于单次预留 ${:.6f}，已拒绝付费调用".format(
+                            remaining, reserve),
+                        view)
             token = token or uuid.uuid4().hex
             state["holds"].append({
                 "token": token,

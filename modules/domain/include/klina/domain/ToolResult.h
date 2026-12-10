@@ -112,6 +112,15 @@ struct ToolCallReceipt
     ToolStatus status = ToolStatus::Prepared;
     bool accepted = false;
     std::string message;
+    // Side channels for durability problems. The tool outcome in `status` is
+    // never rewritten because an audit or journal write failed; callers can
+    // distinguish "the device did X" from "we failed to record that we know".
+    bool result_audit_persisted = true;
+    std::string result_audit_error;
+    bool dispatch_completed = true;
+    std::string dispatch_error;
+    bool journal_persisted = true;
+    std::string journal_error;
 };
 
 } // namespace klina::domain

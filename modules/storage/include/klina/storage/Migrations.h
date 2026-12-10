@@ -16,7 +16,7 @@ namespace klina::storage
 //   v5  partial unique index: one terminal event per agent task
 //   v6  memory provenance, validation, versioning and scope indexes
 //   v7  console history keyset indexes (created_at DESC, id DESC)
-constexpr int kSchemaVersion = 7;
+constexpr int kSchemaVersion = 8;
 
 // Applies every migration the database is missing. Migrations run inside one
 // transaction per version and are idempotent across restarts. A database

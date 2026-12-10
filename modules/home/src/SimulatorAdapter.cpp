@@ -163,7 +163,8 @@ common::Result<DeviceState> SimulatorAdapter::GetState(
 }
 
 HomeWriteOutcome SimulatorAdapter::SetPower(
-    const domain::DeviceId& device_id, bool on)
+    const domain::DeviceId& device_id, bool on,
+    const domain::CancellationToken*)
 {
     std::lock_guard<std::mutex> lock(m_Mutex);
     const common::Result<DeviceState> current = Require(device_id);
@@ -189,7 +190,8 @@ HomeWriteOutcome SimulatorAdapter::SetPower(
 }
 
 HomeWriteOutcome SimulatorAdapter::SetBrightness(
-    const domain::DeviceId& device_id, int percent)
+    const domain::DeviceId& device_id, int percent,
+    const domain::CancellationToken*)
 {
     std::lock_guard<std::mutex> lock(m_Mutex);
     if (percent < 0 || percent > 100)

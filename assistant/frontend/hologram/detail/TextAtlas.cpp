@@ -634,8 +634,10 @@ void PushText(FrameGeometry& out, const TextAtlas& atlas, const TextRun& run)
          ++lineIndex)
     {
         const TextLayoutLine& line = layout.lines[lineIndex];
-        const float lineTop = run.anchor.y
-                            + static_cast<float>(lineIndex) * lineHeight;
+        const float blockTop =
+            run.bottomAnchor ? run.anchor.y - layout.height : run.anchor.y;
+        const float lineTop =
+            blockTop + static_cast<float>(lineIndex) * lineHeight;
         for (const TextGlyph& placed : line.glyphs)
         {
             const float x = run.anchor.x + line.offsetX + placed.x;
@@ -802,7 +804,12 @@ void PushTextFallback(FrameGeometry& out, const TextRun& run)
             break;
         }
 
-        const float y = run.anchor.y + static_cast<float>(line) * lineHeight;
+        const float blockTop =
+            run.bottomAnchor
+                ? run.anchor.y
+                      - lineHeight * static_cast<float>(lines.size())
+                : run.anchor.y;
+        const float y = blockTop + static_cast<float>(line) * lineHeight;
         float x = run.anchor.x + offsetX;
         const std::vector<std::uint32_t>& glyphs = lines[line];
         for (std::size_t i = 0; i < glyphs.size(); ++i)

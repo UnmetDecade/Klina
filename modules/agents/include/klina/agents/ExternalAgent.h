@@ -83,6 +83,10 @@ public:
 struct ExternalAgentLimits
 {
     std::size_t max_calls = 4;
+    // Same tool id may appear more than once (different devices/arguments),
+    // but never without a per-tool cap: a plan loop must not amplify one
+    // side effect or bypass max_calls.
+    std::size_t max_calls_per_tool = 2;
     std::size_t max_reply_chars = 4096;
     std::size_t max_rationale_chars = 1024;
     std::size_t max_argument_chars = 2048;

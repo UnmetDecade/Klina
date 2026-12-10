@@ -651,7 +651,7 @@ void Serialize(const Value& value, std::string& out)
     {
         // Shortest representation that parses back to the same double: 0.1
         // stays "0.1" instead of "0.10000000000000001", and coordinates the
-        // model wrote reach khse::Validate as the numbers it wrote.
+        // model wrote reach the display bundle as the numbers it wrote.
         char buffer[40];
         for (int precision = 15; precision <= 17; ++precision)
         {

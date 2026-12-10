@@ -494,7 +494,7 @@ Camera3D MakeStageCamera3D(const StageProjector& stage, int width, int height)
 Camera3D MakeGeometryCamera3D(int width, int height)
 {
     // The default geometry framing: the stage GeometryRenderer builds when a
-    // plan authors no camera animation. KHSE documents bring their own camera
+    // plan authors no camera animation. Authored documents could bring their own camera
     // shots, so this is the neutral camera the ribbon primitives fall back to.
     StageProjector stage = MakeWorldStage(width, height, 0.0f, 0.50f, 0.40f,
                                           0.88f, 0.42f, 0.0f);
@@ -719,7 +719,7 @@ void PushWireShape3D(Frame3D& frame,
 
     if (mesh.wireShape == WireShape::Edges)
     {
-        // KHSE runtime edges are already the feature set; draw them verbatim
+        // Runtime edges are already the feature set; draw them verbatim
         // (two-point world polylines), deduplicated by the runtime. No
         // per-line glow: the HDR bloom supplies the halo for the whole frame.
         for (const auto& edge : mesh.edges)
@@ -2045,169 +2045,6 @@ void main()
     float fade = 1.0 - uDepthFade * t;
 
     outColor = vec4(color * mask, vColor.a * uWeight * fade);
-}
-)glsl";
-}
-
-const char* KhseBackdropVertexSource()
-{
-    return R"glsl(
-#version 330 core
-
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aTexCoord;
-
-out vec2 v_TexCoords;
-
-void main()
-{
-    v_TexCoords = aTexCoord;
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}
-)glsl";
-}
-
-const char* KhseBackdropFragmentSource()
-{
-    return R"glsl(
-#version 330 core
-
-// Document-driven backdrop. The vertical gradient, radial glow, star field
-// and nebula are all pure functions of the normalized stage coordinate, the
-// viewport and scene time — no random source, so a fixed time renders the
-// same field on every machine.
-
-in vec2 v_TexCoords;
-
-uniform vec2 uResolution;
-uniform float uTime;
-uniform int uMode; // 0 solid, 1 gradient, 2 starfield, 3 nebula,
-                   // 4 atmosphere, 5 grid, 6 noise, 7 minimal
-uniform vec3 uTopColor;
-uniform vec3 uBottomColor;
-uniform vec3 uGlowColor;
-uniform vec2 uGlowCenter;  // pixels, top-left origin
-uniform float uGlowRadius; // pixels
-uniform float uGlowStrength;
-uniform float uStars;
-uniform float uNebula;
-uniform float uVignette;
-uniform float uParallax;
-uniform float uGrid;
-uniform float uHaze;
-
-out vec4 FragColor;
-
-float Hash21(vec2 p)
-{
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float ValueNoise(vec2 p)
-{
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 t = f * f * (3.0 - 2.0 * f);
-    float a = Hash21(i);
-    float b = Hash21(i + vec2(1.0, 0.0));
-    float c = Hash21(i + vec2(0.0, 1.0));
-    float d = Hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
-}
-
-float Fbm(vec2 p)
-{
-    float value = 0.0;
-    float amplitude = 0.5;
-    for (int i = 0; i < 5; ++i)
-    {
-        value += amplitude * ValueNoise(p);
-        p = p * 2.03 + 17.1;
-        amplitude *= 0.5;
-    }
-    return value;
-}
-
-void main()
-{
-    // UI textures arrive flipped; work in a top-left origin like the rest of
-    // the stage, so glow_y = 0 is the top edge.
-    vec2 uv = vec2(v_TexCoords.x, 1.0 - v_TexCoords.y);
-
-    vec3 color = uMode == 0
-        ? uTopColor
-        : mix(uTopColor, uBottomColor, smoothstep(0.0, 1.0, uv.y));
-
-    vec2 pixels = uv * uResolution;
-    float glowDistance = length(pixels - uGlowCenter) / max(uGlowRadius, 1.0);
-    float glow = exp(-glowDistance * glowDistance * 2.2);
-    color += uGlowColor * glow * uGlowStrength;
-
-    // Parallax drifts the distant layers without re-seeding them: the offset
-    // is a pure function of scene time, so a fixed time is reproducible.
-    vec2 starUv = uv + vec2(uTime * uParallax * 0.0018,
-                            uTime * uParallax * 0.0007);
-
-    if (uNebula > 0.001)
-    {
-        vec2 q = starUv * 4.0;
-        q.x *= uResolution.x / max(uResolution.y, 1.0);
-        float n1 = Fbm(q + vec2(uTime * 0.008, -uTime * 0.005));
-        float n2 = Fbm(q * 2.1 + vec2(-uTime * 0.011, uTime * 0.007));
-        float wash = smoothstep(0.34, 0.96, n1 * 0.72 + n2 * 0.28);
-        vec3 tint = mix(uGlowColor, uTopColor + uGlowColor * 0.5, 0.35);
-        color += tint * wash * uNebula * 0.22;
-    }
-
-    if (uStars > 0.001)
-    {
-        // A fixed normalized grid: star positions do not move when the
-        // framebuffer resolution changes.
-        vec2 grid = starUv * vec2(180.0, 101.0);
-        vec2 cell = floor(grid);
-        vec2 local = fract(grid) - 0.5;
-        float seed = Hash21(cell);
-        if (seed > 0.989)
-        {
-            vec2 offset = vec2(Hash21(cell + 3.7), Hash21(cell + 9.1)) - 0.5;
-            float d = length(local - offset * 0.55);
-            float spark = smoothstep(0.22, 0.0, d);
-            float twinkle =
-                0.55 + 0.45 * sin(uTime * (1.0 + seed * 5.0) + seed * 40.0);
-            vec3 starColor = mix(vec3(0.78, 0.84, 1.0), uGlowColor, 0.22);
-            color += starColor * spark * twinkle * uStars
-                * (0.20 + seed * 0.45);
-        }
-    }
-
-    if (uHaze > 0.001)
-    {
-        // A soft horizon band for atmosphere scenes. Centred below the frame
-        // middle so the subject still sits against the darker upper field.
-        float band = exp(-pow((uv.y - 0.68) / 0.20, 2.0));
-        color += uGlowColor * band * uHaze * 0.30;
-    }
-
-    if (uGrid > 0.001)
-    {
-        // Technical reference grid, compressed toward the horizon so it
-        // reads as a ground plane rather than wallpaper.
-        vec2 gp = vec2(uv.x * 16.0, pow(max(uv.y, 0.02), 1.7) * 14.0);
-        vec2 edge = abs(fract(gp) - 0.5);
-        float line = smoothstep(0.035, 0.0, 0.5 - max(edge.x, edge.y));
-        // Ground plane, not wallpaper: the grid fades in below the horizon
-        // line and never reaches the upper field.
-        float fade = smoothstep(0.30, 0.80, uv.y);
-        vec3 gridColor = mix(uGlowColor, vec3(0.55, 0.68, 0.82), 0.55);
-        color += gridColor * line * uGrid * fade * 0.10;
-    }
-
-    float radius = length(uv - 0.5) * 1.35;
-    color *= mix(1.0, smoothstep(0.95, 0.25, radius), uVignette);
-
-    FragColor = vec4(color, 1.0);
 }
 )glsl";
 }

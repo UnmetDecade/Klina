@@ -285,6 +285,26 @@ common::Result<std::string> DeviceClient::MemoryCommand(
     return common::Result<std::string>::Ok(response.Value().payload_json);
 }
 
+common::Result<std::string> DeviceClient::RenameSession(
+    const std::string& session_id, const std::string& title)
+{
+    protocol::RenameSessionRequest request;
+    request.session_id = session_id;
+    request.title = title;
+    const auto payload = protocol::EncodeRenameSessionPayload(request);
+    if (!payload.ok())
+    {
+        return common::Result<std::string>::Err(payload.GetError());
+    }
+    const common::Result<protocol::IpcEnvelope> response =
+        RequestDevice(protocol::IpcKind::RenameSession, payload.Value());
+    if (!response.ok())
+    {
+        return common::Result<std::string>::Err(response.GetError());
+    }
+    return common::Result<std::string>::Ok(response.Value().payload_json);
+}
+
 common::Result<std::string> DeviceClient::ReadVisualProjectFile(
     const std::string& artifact_id, const std::string& path)
 {

@@ -57,27 +57,21 @@ if !connected {
     exit(4)
 }
 
-let writeLock = NSLock()
-func send(_ object: [String: Any]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: object) else {
-        return
-    }
-    var line = data
-    line.append(0x0a)
-    writeLock.lock()
-    line.withUnsafeBytes { buffer in
-        _ = write(fd, buffer.baseAddress, buffer.count)
-    }
-    writeLock.unlock()
-}
-
 // ---------------------------------------------------------------------------
-// Event identity and sequencing
+// Event identity, sequencing and sending
+//
+// Sequence allocation and the write share one lock, so the order of sequence
+// numbers on the wire is exactly the order events were serialized: another
+// thread cannot allocate a larger number and overtake an earlier event.
+// A failed write consumes its sequence and tears down the connection; the
+// assistant treats the disconnect as the end of this helper generation and
+// resets sequence tracking when it reconnects.
 // ---------------------------------------------------------------------------
 
 let sessionId = UUID().uuidString
-let sequenceLock = NSLock()
+let sendLock = NSRecursiveLock()
 var sequence: UInt64 = 0
+var sendFailed = false
 let processStart = ProcessInfo.processInfo.systemUptime
 
 func monotonicMillis() -> Int {
@@ -88,15 +82,62 @@ func wallMillis() -> Int {
     return Int(Date().timeIntervalSince1970 * 1000.0)
 }
 
-func nextSequence() -> Int {
-    sequenceLock.lock()
-    defer { sequenceLock.unlock() }
-    sequence += 1
-    return Int(sequence)
+func writeAllLocked(_ data: Data) -> Bool {
+    return data.withUnsafeBytes { raw -> Bool in
+        guard let base = raw.bindMemory(to: UInt8.self).baseAddress else {
+            return data.isEmpty
+        }
+        var offset = 0
+        while offset < data.count {
+            let written = write(fd, base + offset, data.count - offset)
+            if written < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                return false
+            }
+            if written == 0 {
+                return false
+            }
+            offset += written
+        }
+        return true
+    }
+}
+
+func markSendFailedLocked() {
+    sendFailed = true
+    fputs("klina_speech_helper: socket write failed\n", stderr)
+    shutdown(fd, SHUT_RDWR)
+}
+
+func sendLocked(_ object: [String: Any]) {
+    guard !sendFailed else {
+        return
+    }
+    guard var line = try? JSONSerialization.data(withJSONObject: object) else {
+        return
+    }
+    line.append(0x0a)
+    if !writeAllLocked(line) {
+        markSendFailedLocked()
+    }
+}
+
+func send(_ object: [String: Any]) {
+    sendLock.lock()
+    defer { sendLock.unlock() }
+    sendLocked(object)
 }
 
 func sendEvent(_ type: String, source: String, utterance: String = "",
                fields: [String: Any] = [:]) {
+    sendLock.lock()
+    defer { sendLock.unlock() }
+    guard !sendFailed else {
+        return
+    }
+    sequence += 1
     var object: [String: Any] = [
         "protocol": 2,
         "type": type,
@@ -107,12 +148,12 @@ func sendEvent(_ type: String, source: String, utterance: String = "",
         "timestamp_monotonic_ms": monotonicMillis(),
         "timestamp_wall_ms": wallMillis(),
         "source": source,
-        "sequence": nextSequence(),
+        "sequence": Int(sequence),
     ]
     for (key, value) in fields {
         object[key] = value
     }
-    send(object)
+    sendLocked(object)
 }
 
 func sendError(_ code: String, _ message: String, stage: String,

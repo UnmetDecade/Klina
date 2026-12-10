@@ -7,16 +7,21 @@
 
 #include "klina/console/ConsoleAssets.h"
 
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -29,6 +34,7 @@
 
 #include "klina/common/Json.h"
 #include "klina/common/Time.h"
+#include "klina/common/Uuid.h"
 
 namespace klina::console
 {
@@ -2385,14 +2391,12 @@ std::string CraftBody(const std::string& text)
     return TrimText(std::string_view(text).substr(second + 3));
 }
 
-void ScanCraftCards(const fs::path& source_root,
-                    std::vector<CraftCard>& cards,
-                    std::vector<InvalidCraftCard>& invalid)
+void ScanCraftCardsAt(const fs::path& cards_root,
+                      std::vector<CraftCard>& cards,
+                      std::vector<InvalidCraftCard>& invalid)
 {
     cards.clear();
     invalid.clear();
-    const fs::path cards_root =
-        source_root / "knowledge" / "visual" / "cards";
     std::error_code error;
     if (!fs::is_directory(cards_root, error))
     {
@@ -2447,6 +2451,14 @@ void ScanCraftCards(const fs::path& source_root,
               [](const CraftCard& left, const CraftCard& right) {
                   return left.id < right.id;
               });
+}
+
+void ScanCraftCards(const fs::path& source_root,
+                    std::vector<CraftCard>& cards,
+                    std::vector<InvalidCraftCard>& invalid)
+{
+    ScanCraftCardsAt(source_root / "knowledge" / "visual" / "cards", cards,
+                     invalid);
 }
 
 std::string CraftTitle(const CraftCard& card)
@@ -2521,16 +2533,444 @@ std::string DisplayPath(const fs::path& path, const fs::path& root)
     return error ? path.string() : relative.generic_string();
 }
 
+// ------------------------------------------------------------- knowledge store
+// User cards live beneath <runtime_dir>/knowledge and are the only knowledge
+// files the console may write. Built-in cards under the source tree stay
+// read-only. Every write is atomic (temp file + fsync + rename) and every
+// publish keeps the previous revision under knowledge/versions/<id>/.
+
+constexpr std::size_t kMaxKnowledgeCardBytes = 256u * 1024u;
+
+fs::path KnowledgeRoot(const ConsoleEnvironment& environment)
+{
+    if (environment.runtime_dir.empty())
+    {
+        return {};
+    }
+    return fs::path(environment.runtime_dir) / "knowledge";
+}
+
+fs::path KnowledgeCardsRoot(const ConsoleEnvironment& environment)
+{
+    const fs::path root = KnowledgeRoot(environment);
+    return root.empty() ? fs::path() : root / "cards";
+}
+
+fs::path KnowledgeVersionsRoot(const ConsoleEnvironment& environment)
+{
+    const fs::path root = KnowledgeRoot(environment);
+    return root.empty() ? fs::path() : root / "versions";
+}
+
+fs::path KnowledgeArchiveRoot(const ConsoleEnvironment& environment)
+{
+    const fs::path root = KnowledgeRoot(environment);
+    return root.empty() ? fs::path() : root / "archive";
+}
+
+bool ValidKnowledgeCardId(const std::string& id)
+{
+    if (id.empty() || id.size() > 64)
+    {
+        return false;
+    }
+    for (const char character : id)
+    {
+        const bool ok = (character >= 'a' && character <= 'z')
+            || (character >= '0' && character <= '9')
+            || character == '-' || character == '_' || character == '.';
+        if (!ok)
+        {
+            return false;
+        }
+    }
+    return id.front() != '.' && id.find("..") == std::string::npos;
+}
+
+bool ValidKnowledgeType(const std::string& type)
+{
+    return type == "principle" || type == "case" || type == "technique"
+        || type == "domain";
+}
+
+// 64-bit FNV-1a. Not a security boundary: it lets the editor detect that the
+// file changed underneath it before overwriting.
+std::string KnowledgeContentHash(const std::string& content)
+{
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const unsigned char byte : content)
+    {
+        hash ^= byte;
+        hash *= 1099511628211ull;
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(16, '0');
+    for (int index = 15; index >= 0; --index)
+    {
+        out[static_cast<std::size_t>(index)] = kHex[hash & 0xf];
+        hash >>= 4;
+    }
+    return out;
+}
+
+std::string KnowledgeDate()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm parts{};
+#if defined(_WIN32)
+    gmtime_s(&parts, &now);
+#else
+    gmtime_r(&now, &parts);
+#endif
+    char buffer[16] = {0};
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &parts);
+    return buffer;
+}
+
+std::string KnowledgeYamlValue(const std::string& value)
+{
+    const bool needs_quotes = value.empty() || value.front() == ' '
+        || value.back() == ' ' || value.find_first_of(":#[]{},\"'")
+            != std::string::npos;
+    if (!needs_quotes)
+    {
+        return value;
+    }
+    std::string quoted = "\"";
+    for (const char character : value)
+    {
+        if (character == '"' || character == '\\')
+        {
+            quoted += '\\';
+        }
+        quoted += character;
+    }
+    quoted += '"';
+    return quoted;
+}
+
+struct KnowledgeCardPayload
+{
+    std::string title;
+    std::string type = "domain";
+    std::vector<std::string> scope;
+    std::string summary;
+    std::string body;
+    std::string expected_version;
+};
+
+common::Result<KnowledgeCardPayload> ParseKnowledgePayload(
+    const std::string& body)
+{
+    common::Error parse_error;
+    const JsonValue document = JsonValue::Parse(body, &parse_error);
+    if (!document.IsObject())
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument,
+            "request body must be a JSON object"));
+    }
+    KnowledgeCardPayload payload;
+    payload.title = document.StringOr("title", "");
+    payload.type = document.StringOr("type", "domain");
+    payload.summary = document.StringOr("summary", "");
+    payload.body = document.StringOr("body", "");
+    payload.expected_version = document.StringOr("expected_version", "");
+    const JsonValue* scope = document.Find("scope");
+    if (scope != nullptr && scope->IsArray())
+    {
+        for (const JsonValue& item : scope->Items())
+        {
+            const std::string value = item.AsString("");
+            if (!value.empty())
+            {
+                payload.scope.push_back(value);
+            }
+        }
+    }
+    else if (scope != nullptr && scope->IsString())
+    {
+        payload.scope.push_back(scope->AsString(""));
+    }
+    if (!document.Find("body"))
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "missing body"));
+    }
+    if (payload.title.empty() || payload.title.size() > 200)
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "title must be 1..200 bytes"));
+    }
+    if (!ValidKnowledgeType(payload.type))
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument,
+            "type must be principle, case, technique or domain"));
+    }
+    if (payload.summary.size() > 500)
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "summary exceeds 500 bytes"));
+    }
+    if (payload.scope.size() > 12)
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "scope exceeds 12 entries"));
+    }
+    for (const std::string& entry : payload.scope)
+    {
+        if (entry.size() > 40)
+        {
+            return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+                common::ErrorCode::InvalidArgument, "scope entry exceeds 40 bytes"));
+        }
+    }
+    if (payload.body.size() > kMaxKnowledgeCardBytes)
+    {
+        return common::Result<KnowledgeCardPayload>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "body exceeds 256 KiB"));
+    }
+    return common::Result<KnowledgeCardPayload>::Ok(std::move(payload));
+}
+
+std::string RenderKnowledgeCard(const std::string& id,
+                                const KnowledgeCardPayload& payload,
+                                int revision)
+{
+    std::string out = "---\n";
+    out += "id: " + id + "\n";
+    out += "type: " + payload.type + "\n";
+    out += "title: " + KnowledgeYamlValue(payload.title) + "\n";
+    if (!payload.scope.empty())
+    {
+        out += "scope: [";
+        for (std::size_t index = 0; index < payload.scope.size(); ++index)
+        {
+            if (index > 0)
+            {
+                out += ", ";
+            }
+            out += KnowledgeYamlValue(payload.scope[index]);
+        }
+        out += "]\n";
+    }
+    if (!payload.summary.empty())
+    {
+        out += "summary: " + KnowledgeYamlValue(payload.summary) + "\n";
+    }
+    out += "status: active\n";
+    out += "version: " + std::to_string(revision) + "\n";
+    out += "updated: " + KnowledgeDate() + "\n";
+    out += "origin: user\n";
+    out += "---\n";
+    if (!payload.body.empty())
+    {
+        out += "\n" + payload.body;
+        if (out.back() != '\n')
+        {
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+bool WriteKnowledgeFile(const fs::path& path, const std::string& content,
+                        std::string& error)
+{
+    std::error_code code;
+    fs::create_directories(path.parent_path(), code);
+    if (code)
+    {
+        error = "cannot create " + path.parent_path().string();
+        return false;
+    }
+    const fs::path temporary =
+        path.parent_path()
+        / (".tmp-" + common::Uuid::Generate().ToString());
+    const int fd = ::open(temporary.c_str(),
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        error = std::string("open failed: ") + std::strerror(errno);
+        return false;
+    }
+    std::size_t written = 0;
+    while (written < content.size())
+    {
+        const ssize_t count =
+            ::write(fd, content.data() + written, content.size() - written);
+        if (count < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            error = std::string("write failed: ") + std::strerror(errno);
+            ::close(fd);
+            fs::remove(temporary, code);
+            return false;
+        }
+        written += static_cast<std::size_t>(count);
+    }
+    if (::fsync(fd) != 0 || ::close(fd) != 0)
+    {
+        error = std::string("fsync failed: ") + std::strerror(errno);
+        fs::remove(temporary, code);
+        return false;
+    }
+    fs::rename(temporary, path, code);
+    if (code)
+    {
+        error = "rename failed: " + code.message();
+        fs::remove(temporary, code);
+        return false;
+    }
+    return true;
+}
+
+bool ReadKnowledgeCardFile(const fs::path& path, CraftCard& card,
+                           std::string& content)
+{
+    if (!ReadFileBounded(path.string(), kMaxKnowledgeCardBytes, content))
+    {
+        return false;
+    }
+    std::map<std::string, YamlField> fields;
+    std::string body;
+    if (!ParseCraftFrontMatter(content, fields, body))
+    {
+        return false;
+    }
+    card.id = FieldString(fields, "id");
+    card.path = path;
+    card.fields = std::move(fields);
+    card.body = CraftBody(content);
+    card.sections = CraftSections(card.body);
+    return true;
+}
+
+int CraftRevision(const CraftCard& card)
+{
+    const std::string value = FieldString(card.fields, "version");
+    if (value.empty())
+    {
+        return 1;
+    }
+    char* end = nullptr;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (end == nullptr || *end != '\0' || parsed < 1)
+    {
+        return 1;
+    }
+    return static_cast<int>(parsed);
+}
+
+bool FindUserCard(const ConsoleEnvironment& environment,
+                  const std::string& card_id, CraftCard& card,
+                  std::string& content)
+{
+    const fs::path root = KnowledgeCardsRoot(environment);
+    if (root.empty())
+    {
+        return false;
+    }
+    const fs::path path = root / (card_id + ".md");
+    if (!fs::is_regular_file(path))
+    {
+        return false;
+    }
+    return ReadKnowledgeCardFile(path, card, content);
+}
+
+JsonValue KnowledgeVersionsJson(const ConsoleEnvironment& environment,
+                                const std::string& card_id,
+                                int current_revision)
+{
+    Object root;
+    Array versions;
+    const fs::path directory = KnowledgeVersionsRoot(environment) / card_id;
+    std::error_code error;
+    if (fs::is_directory(directory, error))
+    {
+        for (fs::directory_iterator it(directory, error), end;
+             it != end && !error; it.increment(error))
+        {
+            if (!it->is_regular_file() || it->path().extension() != ".md")
+            {
+                continue;
+            }
+            const std::string stem = it->path().stem().string();
+            if (stem.empty() || stem.front() != 'r')
+            {
+                continue;
+            }
+            const int revision = std::atoi(stem.c_str() + 1);
+            if (revision <= 0)
+            {
+                continue;
+            }
+            Object entry;
+            entry["revision"] = JsonValue(revision);
+            entry["bytes"] = JsonValue(FileBytes(it->path()));
+            entry["modified_ms"] = JsonValue(FileModifiedMs(it->path()));
+            versions.emplace_back(JsonValue(std::move(entry)));
+        }
+    }
+    std::sort(versions.begin(), versions.end(),
+              [](const JsonValue& left, const JsonValue& right) {
+                  return left.IntOr("revision", 0) > right.IntOr("revision", 0);
+              });
+    root["current_revision"] = JsonValue(current_revision);
+    root["items"] = JsonValue(std::move(versions));
+    return JsonValue(std::move(root));
+}
+
+Object KnowledgeCardItem(const CraftCard& card, bool user, const fs::path& root)
+{
+    Object item;
+    item["card_id"] = JsonValue(card.id);
+    item["title"] = JsonValue(CraftTitle(card));
+    item["type"] = JsonValue(CraftType(card.fields));
+    item["scope"] = CraftScope(card);
+    item["tags"] = JsonValue([&card]() {
+        Array tags;
+        for (const std::string& tag : FieldList(card.fields, "tags"))
+        {
+            tags.emplace_back(JsonValue(tag));
+        }
+        return JsonValue(std::move(tags));
+    }());
+    item["when"] = JsonValue(FieldString(card.fields, "when"));
+    item["status"] = JsonValue(FieldString(card.fields, "status"));
+    item["updated"] = JsonValue(FieldString(card.fields, "updated"));
+    item["summary"] = JsonValue(CraftSummaryOf(card));
+    item["sections"] = CraftSectionsJson(card);
+    item["path"] = JsonValue(DisplayPath(card.path, root));
+    item["bytes"] = JsonValue(FileBytes(card.path));
+    item["modified_ms"] = JsonValue(FileModifiedMs(card.path));
+    item["metadata_status"] = JsonValue("ok");
+    item["origin"] = JsonValue(user ? "user" : "builtin");
+    item["editable"] = JsonValue(user);
+    item["revision"] = JsonValue(CraftRevision(card));
+    return item;
+}
+
 common::Result<std::string> ConsoleAssets::KnowledgeVisual(
     const ConsoleEnvironment& environment)
 {
-    (void)environment;
     const std::string source_root = SourceRoot();
+    const fs::path user_root = KnowledgeCardsRoot(environment);
     Object root;
-    root["available"] = JsonValue(!source_root.empty());
-    root["reason"] = JsonValue(source_root.empty() ? "source_root_not_found"
-                                                   : "ok");
+    root["available"] = JsonValue(!source_root.empty() || !user_root.empty());
+    root["reason"] = JsonValue(
+        (!source_root.empty() || !user_root.empty()) ? "ok"
+                                                     : "source_root_not_found");
     root["root"] = JsonValue("knowledge/visual/cards");
+    root["builtin_root"] = JsonValue("knowledge/visual/cards");
+    root["user_root"] = JsonValue(
+        user_root.empty() ? "" : user_root.string());
+    root["writable"] = JsonValue(!user_root.empty());
     Array items;
     Array invalid_items;
     if (!source_root.empty())
@@ -2541,29 +2981,7 @@ common::Result<std::string> ConsoleAssets::KnowledgeVisual(
         ScanCraftCards(root_path, cards, invalid);
         for (const CraftCard& card : cards)
         {
-            Object item;
-            item["card_id"] = JsonValue(card.id);
-            item["title"] = JsonValue(CraftTitle(card));
-            item["type"] = JsonValue(CraftType(card.fields));
-            item["scope"] = CraftScope(card);
-            item["tags"] = JsonValue([&card]() {
-                Array tags;
-                for (const std::string& tag : FieldList(card.fields, "tags"))
-                {
-                    tags.emplace_back(JsonValue(tag));
-                }
-                return JsonValue(std::move(tags));
-            }());
-            item["when"] = JsonValue(FieldString(card.fields, "when"));
-            item["status"] = JsonValue(FieldString(card.fields, "status"));
-            item["updated"] = JsonValue(FieldString(card.fields, "updated"));
-            item["summary"] = JsonValue(CraftSummaryOf(card));
-            item["sections"] = CraftSectionsJson(card);
-            item["path"] = JsonValue(DisplayPath(card.path, root_path));
-            item["bytes"] = JsonValue(FileBytes(card.path));
-            item["modified_ms"] = JsonValue(FileModifiedMs(card.path));
-            item["metadata_status"] = JsonValue("ok");
-            items.emplace_back(std::move(item));
+            items.emplace_back(JsonValue(KnowledgeCardItem(card, false, root_path)));
         }
         for (const InvalidCraftCard& entry : invalid)
         {
@@ -2576,6 +2994,43 @@ common::Result<std::string> ConsoleAssets::KnowledgeVisual(
             invalid_items.emplace_back(std::move(item));
         }
     }
+    if (!user_root.empty())
+    {
+        std::vector<CraftCard> cards;
+        std::vector<InvalidCraftCard> invalid;
+        ScanCraftCardsAt(user_root, cards, invalid);
+        for (const CraftCard& card : cards)
+        {
+            items.emplace_back(JsonValue(KnowledgeCardItem(card, true, user_root)));
+        }
+        for (const InvalidCraftCard& entry : invalid)
+        {
+            Object item;
+            item["path"] = JsonValue(DisplayPath(entry.path, user_root));
+            item["reason"] = JsonValue(entry.reason);
+            item["metadata_status"] = JsonValue("invalid_metadata");
+            item["origin"] = JsonValue("user");
+            item["bytes"] = JsonValue(FileBytes(entry.path));
+            item["modified_ms"] = JsonValue(FileModifiedMs(entry.path));
+            invalid_items.emplace_back(std::move(item));
+        }
+    }
+    Array archived_items;
+    const fs::path archive_root = KnowledgeArchiveRoot(environment);
+    if (!archive_root.empty())
+    {
+        std::vector<CraftCard> cards;
+        std::vector<InvalidCraftCard> invalid;
+        ScanCraftCardsAt(archive_root, cards, invalid);
+        for (const CraftCard& card : cards)
+        {
+            Object item = KnowledgeCardItem(card, true, archive_root);
+            item["archived"] = JsonValue(true);
+            item["editable"] = JsonValue(false);
+            archived_items.emplace_back(JsonValue(std::move(item)));
+        }
+    }
+    root["archived_items"] = JsonValue(std::move(archived_items));
     root["items"] = JsonValue(std::move(items));
     root["invalid_items"] = JsonValue(std::move(invalid_items));
     root["count"] = JsonValue(
@@ -2588,92 +3043,324 @@ common::Result<std::string> ConsoleAssets::KnowledgeVisual(
 common::Result<std::string> ConsoleAssets::KnowledgeCard(
     const ConsoleEnvironment& environment, const std::string& card_id)
 {
-    (void)environment;
-    const std::string source_root = SourceRoot();
-    if (source_root.empty())
-    {
-        return common::Result<std::string>::Ok(
-            Unavailable("source_root_not_found"));
-    }
-    if (card_id.empty() || card_id.size() > 128
-        || card_id.find('/') != std::string::npos
-        || card_id.find("..") != std::string::npos)
+    if (!ValidKnowledgeCardId(card_id))
     {
         return common::Result<std::string>::Err(
             common::MakeError(common::ErrorCode::InvalidArgument,
                               "invalid card id"));
     }
-    const fs::path root_path(source_root);
-    std::vector<CraftCard> cards;
-    std::vector<InvalidCraftCard> invalid;
-    ScanCraftCards(root_path, cards, invalid);
-    const CraftCard* match = nullptr;
-    for (const CraftCard& card : cards)
-    {
-        if (card.id == card_id)
-        {
-            match = &card;
-            break;
-        }
-    }
-    if (match == nullptr)
-    {
-        return common::Result<std::string>::Err(
-            common::MakeError(common::ErrorCode::NotFound,
-                              "knowledge card not found"));
-    }
+    CraftCard card;
     std::string content;
-    bool truncated = false;
+    bool user = false;
+    fs::path root_path;
+    if (FindUserCard(environment, card_id, card, content))
     {
-        std::error_code error;
-        const auto size = fs::file_size(match->path, error);
-        std::ifstream input(match->path, std::ios::binary);
-        if (!input)
+        user = true;
+        root_path = KnowledgeCardsRoot(environment);
+    }
+    else
+    {
+        const std::string source_root = SourceRoot();
+        if (source_root.empty())
+        {
+            return common::Result<std::string>::Ok(
+                Unavailable("source_root_not_found"));
+        }
+        root_path = fs::path(source_root);
+        std::vector<CraftCard> cards;
+        std::vector<InvalidCraftCard> invalid;
+        ScanCraftCards(root_path, cards, invalid);
+        const CraftCard* match = nullptr;
+        for (const CraftCard& candidate : cards)
+        {
+            if (candidate.id == card_id)
+            {
+                match = &candidate;
+                break;
+            }
+        }
+        if (match == nullptr)
+        {
+            return common::Result<std::string>::Err(
+                common::MakeError(common::ErrorCode::NotFound,
+                                  "knowledge card not found"));
+        }
+        card = *match;
+        if (!ReadFileBounded(card.path.string(), kMaxKnowledgeCardBytes,
+                             content))
         {
             return common::Result<std::string>::Err(
                 common::MakeError(common::ErrorCode::Unavailable,
                                   "knowledge card unreadable"));
         }
-        constexpr std::size_t kMaxContentBytes = 64u * 1024u;
-        content.assign(std::istreambuf_iterator<char>(input),
-                       std::istreambuf_iterator<char>());
-        if (!error && size > kMaxContentBytes)
-        {
-            content.resize(kMaxContentBytes);
-            truncated = true;
-        }
+    }
+    constexpr std::size_t kMaxContentBytes = 256u * 1024u;
+    const bool truncated = content.size() > kMaxContentBytes;
+    if (truncated)
+    {
+        content.resize(kMaxContentBytes);
     }
     Object root;
     root["available"] = JsonValue(true);
-    root["card_id"] = JsonValue(match->id);
-    root["title"] = JsonValue(CraftTitle(*match));
-    root["type"] = JsonValue(CraftType(match->fields));
-    root["scope"] = CraftScope(*match);
-    root["version"] = JsonValue(FieldString(match->fields, "version"));
-    root["updated"] = JsonValue(FieldString(match->fields, "updated"));
-    root["status"] = JsonValue(FieldString(match->fields, "status"));
-    root["summary"] = JsonValue(FieldString(match->fields, "summary"));
-    root["when"] = JsonValue(FieldString(match->fields, "when"));
+    root["card_id"] = JsonValue(card.id);
+    root["title"] = JsonValue(CraftTitle(card));
+    root["type"] = JsonValue(CraftType(card.fields));
+    root["scope"] = CraftScope(card);
+    root["version"] = JsonValue(FieldString(card.fields, "version"));
+    root["updated"] = JsonValue(FieldString(card.fields, "updated"));
+    root["status"] = JsonValue(FieldString(card.fields, "status"));
+    root["summary"] = JsonValue(FieldString(card.fields, "summary"));
+    root["when"] = JsonValue(FieldString(card.fields, "when"));
     root["reviewed_by"] =
-        JsonValue(FieldString(match->fields, "reviewed_by"));
-    root["sources"] = FieldSources(match->fields);
-    root["license"] = FieldMap(match->fields, "license");
-    root["related"] = JsonValue([&match]() {
+        JsonValue(FieldString(card.fields, "reviewed_by"));
+    root["sources"] = FieldSources(card.fields);
+    root["license"] = FieldMap(card.fields, "license");
+    root["related"] = JsonValue([&card]() {
         Array related;
-        for (const std::string& item : FieldList(match->fields, "related"))
+        for (const std::string& item : FieldList(card.fields, "related"))
         {
             related.emplace_back(JsonValue(item));
         }
         return JsonValue(std::move(related));
     }());
-    root["sections"] = CraftSectionsJson(*match);
-    root["path"] = JsonValue(DisplayPath(match->path, root_path));
-    root["bytes"] = JsonValue(FileBytes(match->path));
-    root["modified_ms"] = JsonValue(FileModifiedMs(match->path));
+    root["sections"] = CraftSectionsJson(card);
+    root["path"] = JsonValue(DisplayPath(card.path, root_path));
+    root["bytes"] = JsonValue(FileBytes(card.path));
+    root["modified_ms"] = JsonValue(FileModifiedMs(card.path));
     root["content"] = JsonValue(content);
+    root["body"] = JsonValue(card.body);
     root["content_truncated"] = JsonValue(truncated);
     root["metadata_status"] = JsonValue("ok");
+    root["origin"] = JsonValue(user ? "user" : "builtin");
+    root["editable"] = JsonValue(user);
+    root["revision"] = JsonValue(CraftRevision(card));
+    root["content_sha"] = JsonValue(KnowledgeContentHash(content));
+    root["versions"] = user
+        ? KnowledgeVersionsJson(environment, card_id, CraftRevision(card))
+        : JsonValue(KnowledgeVersionsJson(environment, card_id, 0));
     return common::Result<std::string>::Ok(JsonValue(std::move(root)).Dump());
+}
+
+common::Result<std::string> ConsoleAssets::KnowledgeCreate(
+    const ConsoleEnvironment& environment, const std::string& card_id,
+    const std::string& body)
+{
+    if (!ValidKnowledgeCardId(card_id))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument,
+            "card id must match [a-z0-9][a-z0-9._-]{0,63}"));
+    }
+    const fs::path cards_root = KnowledgeCardsRoot(environment);
+    if (cards_root.empty())
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, "runtime directory is not set"));
+    }
+    const auto parsed = ParseKnowledgePayload(body);
+    if (!parsed.ok())
+    {
+        return common::Result<std::string>::Err(parsed.GetError());
+    }
+    CraftCard existing;
+    std::string existing_content;
+    if (FindUserCard(environment, card_id, existing, existing_content))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Conflict, "card already exists"));
+    }
+    const std::string source_root = SourceRoot();
+    if (!source_root.empty())
+    {
+        std::vector<CraftCard> built_in;
+        std::vector<InvalidCraftCard> invalid;
+        ScanCraftCards(fs::path(source_root), built_in, invalid);
+        for (const CraftCard& card : built_in)
+        {
+            if (card.id == card_id)
+            {
+                return common::Result<std::string>::Err(common::MakeError(
+                    common::ErrorCode::Conflict,
+                    "built-in card ids are read-only"));
+            }
+        }
+    }
+    const std::string content =
+        RenderKnowledgeCard(card_id, parsed.Value(), 1);
+    std::string write_error;
+    if (!WriteKnowledgeFile(cards_root / (card_id + ".md"), content,
+                            write_error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, write_error));
+    }
+    return KnowledgeCard(environment, card_id);
+}
+
+common::Result<std::string> ConsoleAssets::KnowledgeUpdate(
+    const ConsoleEnvironment& environment, const std::string& card_id,
+    const std::string& body)
+{
+    if (!ValidKnowledgeCardId(card_id))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "invalid card id"));
+    }
+    const fs::path cards_root = KnowledgeCardsRoot(environment);
+    CraftCard existing;
+    std::string existing_content;
+    if (cards_root.empty()
+        || !FindUserCard(environment, card_id, existing, existing_content))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::NotFound,
+            "user card not found (built-in cards are read-only)"));
+    }
+    const auto parsed = ParseKnowledgePayload(body);
+    if (!parsed.ok())
+    {
+        return common::Result<std::string>::Err(parsed.GetError());
+    }
+    const int current = CraftRevision(existing);
+    if (!parsed.Value().expected_version.empty()
+        && parsed.Value().expected_version != std::to_string(current))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Conflict,
+            "card changed since it was loaded (expected "
+                + parsed.Value().expected_version + ", current "
+                + std::to_string(current) + ")"));
+    }
+    // Keep the previous revision before replacing the live file.
+    const fs::path snapshot =
+        KnowledgeVersionsRoot(environment) / card_id
+        / ("r" + std::to_string(current) + ".md");
+    std::string write_error;
+    if (!WriteKnowledgeFile(snapshot, existing_content, write_error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, write_error));
+    }
+    const std::string content =
+        RenderKnowledgeCard(card_id, parsed.Value(), current + 1);
+    if (!WriteKnowledgeFile(cards_root / (card_id + ".md"), content,
+                            write_error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, write_error));
+    }
+    return KnowledgeCard(environment, card_id);
+}
+
+common::Result<std::string> ConsoleAssets::KnowledgeArchive(
+    const ConsoleEnvironment& environment, const std::string& card_id)
+{
+    if (!ValidKnowledgeCardId(card_id))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "invalid card id"));
+    }
+    const fs::path cards_root = KnowledgeCardsRoot(environment);
+    if (cards_root.empty())
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, "runtime directory is not set"));
+    }
+    const fs::path source = cards_root / (card_id + ".md");
+    std::error_code error;
+    if (!fs::is_regular_file(source, error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::NotFound, "user card not found"));
+    }
+    const fs::path archive = KnowledgeArchiveRoot(environment) / (card_id + ".md");
+    fs::create_directories(archive.parent_path(), error);
+    fs::rename(source, archive, error);
+    if (error)
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, error.message()));
+    }
+    Object root;
+    root["card_id"] = JsonValue(card_id);
+    root["archived"] = JsonValue(true);
+    return common::Result<std::string>::Ok(JsonValue(std::move(root)).Dump());
+}
+
+common::Result<std::string> ConsoleAssets::KnowledgeRestore(
+    const ConsoleEnvironment& environment, const std::string& card_id)
+{
+    if (!ValidKnowledgeCardId(card_id))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "invalid card id"));
+    }
+    const fs::path cards_root = KnowledgeCardsRoot(environment);
+    if (cards_root.empty())
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, "runtime directory is not set"));
+    }
+    const fs::path archived = KnowledgeArchiveRoot(environment)
+        / (card_id + ".md");
+    std::error_code error;
+    if (!fs::is_regular_file(archived, error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::NotFound, "archived card not found"));
+    }
+    fs::create_directories(cards_root, error);
+    fs::rename(archived, cards_root / (card_id + ".md"), error);
+    if (error)
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, error.message()));
+    }
+    return KnowledgeCard(environment, card_id);
+}
+
+common::Result<std::string> ConsoleAssets::KnowledgeRestoreVersion(
+    const ConsoleEnvironment& environment, const std::string& card_id,
+    int revision)
+{
+    if (!ValidKnowledgeCardId(card_id) || revision <= 0)
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "invalid card id or revision"));
+    }
+    CraftCard existing;
+    std::string existing_content;
+    if (!FindUserCard(environment, card_id, existing, existing_content))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::NotFound, "user card not found"));
+    }
+    const fs::path snapshot = KnowledgeVersionsRoot(environment) / card_id
+        / ("r" + std::to_string(revision) + ".md");
+    std::string restored;
+    if (!ReadFileBounded(snapshot.string(), kMaxKnowledgeCardBytes, restored))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::NotFound, "revision not found"));
+    }
+    const int current = CraftRevision(existing);
+    std::string write_error;
+    if (!WriteKnowledgeFile(
+            KnowledgeVersionsRoot(environment) / card_id
+                / ("r" + std::to_string(current) + ".md"),
+            existing_content, write_error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, write_error));
+    }
+    if (!WriteKnowledgeFile(
+            KnowledgeCardsRoot(environment) / (card_id + ".md"), restored,
+            write_error))
+    {
+        return common::Result<std::string>::Err(common::MakeError(
+            common::ErrorCode::Unavailable, write_error));
+    }
+    return KnowledgeCard(environment, card_id);
 }
 
 struct PathStats

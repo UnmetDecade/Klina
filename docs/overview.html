@@ -25,8 +25,8 @@
       </div></div>
 
       <div class="band warm"><div class="tag">L8 场景与渲染</div><div class="body">
-        <span class="chip"><b>frontend/khse</b> 文档 · 校验 · 运行时 · 模板</span>
-        <span class="chip"><b>frontend/hologram</b> 实体/线框渲染 · 标注 · 调色</span>
+        <span class="chip"><b>frontend/display</b> Web 作品 · 后端 · 首帧门控</span>
+        <span class="chip"><b>frontend/hologram</b> 光球 · 家居设备舞台 · HUD</span>
         <span class="chip"><b>class-opengl</b> 窗口 · 渲染器 · 着色器</span>
       </div></div>
 
@@ -82,7 +82,7 @@
       <div class="arrow">→</div>
       <div class="node"><span class="k">MicrophoneVoice</span><span class="d">VoiceEvent</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">InteractionSession</span><span class="d">听/想/说/待机/探索</span></div>
+      <div class="node"><span class="k">InteractionSession</span><span class="d">听/想/说/待机</span></div>
       <div class="arrow">→</div>
       <div class="node"><span class="k">DaemonAssistantClient</span><span class="d">UDS + 令牌</span></div>
       <div class="arrow">→</div>
@@ -93,11 +93,11 @@
       <div class="node warm"><span class="k">ToolExecutor</span><span class="d">策略 → 门禁 → 工具</span></div>
     </div>
     <div class="flow" style="margin-top:10px">
-      <div class="node warm"><span class="k">khse.scene 文档</span><span class="d">校验后编译</span></div>
+      <div class="node warm"><span class="k">display_publish</span><span class="d">Web 作品 + 制品清单</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">KhseAdapter</span><span class="d">场景提交</span></div>
+      <div class="node"><span class="k">DisplayHost</span><span class="d">首帧门控</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">HologramRenderer</span><span class="d">实体/线框帧</span></div>
+      <div class="node"><span class="k">WKWebView</span><span class="d">沙箱呈现</span></div>
       <div class="arrow">→</div>
       <div class="node hi"><span class="k">屏幕</span><span class="d">答案与场景同屏</span></div>
       <div class="arrow">＋</div>
@@ -121,9 +121,9 @@
     <div class="col">
       <h4>唯一场景协议</h4>
       <ul>
-        <li>走场景通道时，桌面端只接受 <code>khse.scene</code> 1.0。</li>
-        <li>文档由大脑自写；模板只作参考，不兜底。</li>
-        <li>拒绝即诊断，不退化成 2D 插画。</li>
+        <li>场景只能是经 <code>display_publish</code> 发布的 Web 作品。</li>
+        <li>作品由大脑自写；没有预置模板或素材库。</li>
+        <li>发布失败即诊断，原生渲染器不接受外部场景文档。</li>
       </ul>
     </div>
     <div class="col">

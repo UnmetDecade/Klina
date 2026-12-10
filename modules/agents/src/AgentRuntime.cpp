@@ -541,13 +541,20 @@ domain::AgentTask AgentRuntime::Run(const domain::TaskId& task_id,
         const auto it = m_Tasks.find(task_id);
         const domain::AgentTask current =
             it != m_Tasks.end() ? it->second : *task;
+        // Claim is atomic and exclusive: a task can only be executed from the
+        // Queued state, by exactly one worker. A duplicate job left by an
+        // orphan requeue or an idempotent retry observes a terminal/claimed
+        // task or a second claimant and returns without touching side
+        // effects. The in-memory claim complements the durable state; the
+        // worker never trusts its queue entry alone.
         if (domain::IsTerminalTaskStatus(current.status)
+            || current.status != domain::TaskStatus::Queued
             || state->terminal_claimed
-            || m_Cancelled.count(task_id) != 0)
+            || m_Cancelled.count(task_id) != 0
+            || !m_Running.insert(task_id).second)
         {
             return current;
         }
-        m_Running.insert(task_id);
         task = current;
     }
 
@@ -568,6 +575,11 @@ domain::AgentTask AgentRuntime::Run(const domain::TaskId& task_id,
 domain::AgentTask AgentRuntime::Execute(domain::AgentTask task,
                                         const domain::Principal& principal)
 {
+    // The same token instance is handed to every tool handler for this task.
+    // Cancel() requests it, so an in-flight network poll can stop before the
+    // next attempt without waiting for the handler to return.
+    const std::shared_ptr<TaskState> task_state =
+        EnsureTaskState(task.task_id);
     if (IsCancelled(task.task_id))
     {
         return FinishOnce(task, domain::TaskStatus::Cancelled, "已取消。",
@@ -770,12 +782,27 @@ domain::AgentTask AgentRuntime::Execute(domain::AgentTask task,
         request.context.task_id = task.task_id;
         request.context.turn_id = task.turn_id;
         request.context.correlation_id = task.correlation_id;
+        request.context.cancellation = task_state->cancellation;
         request.call = std::move(call);
 
         const common::Result<domain::ToolCallReceipt> receipt =
             m_Tools.Submit(request);
         if (!receipt.ok())
         {
+            // The executor proved the command never left the process (no
+            // permit, no handler). This is a real cancellation, not a tool
+            // failure; a command that may have been sent is never reported
+            // this way and stays UnknownOutcome instead.
+            if (receipt.GetError().code == common::ErrorCode::Cancelled)
+            {
+                return FinishOnce(
+                    task, domain::TaskStatus::Cancelled, "已取消。",
+                    Failure(domain::ExecutionErrorKind::Cancelled,
+                            receipt.GetError(), false),
+                    protocol::StatusPayload(domain::TaskStatus::Cancelled,
+                                            task.agent_id,
+                                            "cancelled before the next tool call"));
+            }
             const domain::ExecutionError failure = Failure(
                 domain::ExecutionErrorKind::ToolRejected,
                 receipt.GetError(), false);
@@ -965,6 +992,14 @@ common::Result<void> AgentRuntime::Cancel(const domain::TaskId& task_id)
             running = m_Running.count(task_id) != 0;
         }
         m_Cancelled.insert(task_id);
+        // Wake a handler that is polling between read-back attempts. The
+        // token is a stop hint only; a request that may already be in flight
+        // keeps its UnknownOutcome semantics in the executor.
+        const auto state_it = m_TaskStates.find(task_id);
+        if (state_it != m_TaskStates.end() && state_it->second != nullptr)
+        {
+            state_it->second->cancellation->Request();
+        }
     }
 
     if (running)
@@ -1018,7 +1053,8 @@ std::optional<domain::AgentTask> AgentRuntime::Get(
     return std::nullopt;
 }
 
-std::vector<domain::AgentTask> AgentRuntime::RecoverUnfinished()
+std::vector<domain::AgentTask> AgentRuntime::RecoverUnfinished(
+    std::vector<domain::AgentTask>* persistence_failures)
 {
     std::vector<domain::AgentTask> recovered;
     if (m_Store == nullptr)
@@ -1066,6 +1102,10 @@ std::vector<domain::AgentTask> AgentRuntime::RecoverUnfinished()
                 "; recovery state could not be persisted: "
                 + saved.GetError().message;
             Remember(task);
+            if (persistence_failures != nullptr)
+            {
+                persistence_failures->push_back(task);
+            }
         }
         recovered.push_back(std::move(task));
     }

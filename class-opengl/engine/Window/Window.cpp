@@ -20,7 +20,8 @@ void GLFWErrorCallback(int error, const char* description)
 } // namespace
 
 Window::Window(int width, int height, const std::string& title, bool vsync,
-               int msaaSamples, bool visible)
+               int msaaSamples, bool visible, bool fullscreen,
+               int monitorIndex, const std::string& monitorName)
 {
     glfwSetErrorCallback(GLFWErrorCallback);
 
@@ -46,7 +47,47 @@ Window::Window(int width, int height, const std::string& title, bool vsync,
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
 
-    m_Window = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
+    // Fullscreen capture is opt-in: pick a monitor by name or index (default
+    // primary) and adopt its current video mode. Recording a promo or a demo
+    // then gets the HUD's natural layout instead of a 1280x720 window.
+    GLFWmonitor* targetMonitor = nullptr;
+    if (fullscreen)
+    {
+        int monitorCount = 0;
+        GLFWmonitor** monitors = glfwGetMonitors(&monitorCount);
+        if (!monitorName.empty())
+        {
+            for (int i = 0; i < monitorCount; ++i)
+            {
+                const char* name = glfwGetMonitorName(monitors[i]);
+                if (name != nullptr && monitorName == name)
+                {
+                    targetMonitor = monitors[i];
+                    break;
+                }
+            }
+        }
+        if (targetMonitor == nullptr && monitorIndex >= 0
+            && monitorIndex < monitorCount)
+        {
+            targetMonitor = monitors[monitorIndex];
+        }
+        if (targetMonitor == nullptr)
+        {
+            targetMonitor = glfwGetPrimaryMonitor();
+        }
+        const GLFWvidmode* mode =
+            targetMonitor != nullptr ? glfwGetVideoMode(targetMonitor)
+                                     : nullptr;
+        if (mode != nullptr)
+        {
+            width = mode->width;
+            height = mode->height;
+        }
+    }
+
+    m_Window = glfwCreateWindow(width, height, title.c_str(), targetMonitor,
+                                nullptr);
     if (m_Window == nullptr)
     {
         glfwTerminate();

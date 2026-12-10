@@ -160,3 +160,50 @@ TEST_CASE("Visual lifecycle IPC payloads validate and round-trip")
         R"("idempotency_key":"","operation_id":"o"})");
     CHECK_FALSE(missing_key.ok());
 }
+
+TEST_CASE("Rename session IPC payloads validate and round-trip")
+{
+    using klina::protocol::DecodeRenameSessionPayload;
+    using klina::protocol::EncodeRenameSessionPayload;
+    using klina::protocol::RenameSessionRequest;
+
+    klina::protocol::IpcKind kind = klina::protocol::IpcKind::Hello;
+    CHECK(klina::protocol::TryParseIpcKind("rename_session", kind));
+    CHECK(kind == klina::protocol::IpcKind::RenameSession);
+    CHECK(std::string(klina::protocol::IpcKindName(kind))
+          == "rename_session");
+
+    RenameSessionRequest request;
+    request.session_id = Uuid::Generate().ToString();
+    request.title = "新的会话标题";
+    const auto encoded = EncodeRenameSessionPayload(request);
+    REQUIRE(encoded.ok());
+    const auto decoded = DecodeRenameSessionPayload(encoded.Value());
+    REQUIRE(decoded.ok());
+    CHECK(decoded.Value().session_id == request.session_id);
+    CHECK(decoded.Value().title == request.title);
+
+    // A malformed session id and an empty or over-long title are rejected on
+    // both encode and decode, so the daemon never sees them.
+    RenameSessionRequest bad_id;
+    bad_id.session_id = "not-a-uuid";
+    bad_id.title = "x";
+    CHECK_FALSE(EncodeRenameSessionPayload(bad_id).ok());
+
+    RenameSessionRequest empty_title;
+    empty_title.session_id = request.session_id;
+    CHECK_FALSE(EncodeRenameSessionPayload(empty_title).ok());
+
+    RenameSessionRequest long_title;
+    long_title.session_id = request.session_id;
+    long_title.title = std::string(121, 'a');
+    CHECK_FALSE(EncodeRenameSessionPayload(long_title).ok());
+    CHECK_FALSE(DecodeRenameSessionPayload(
+                    std::string(R"({"session_id":"not-a-uuid","title":"x"})"))
+                    .ok());
+    CHECK_FALSE(
+        DecodeRenameSessionPayload(std::string(R"({"session_id":")")
+                                   + request.session_id
+                                   + std::string(R"(","title":""})"))
+            .ok());
+}

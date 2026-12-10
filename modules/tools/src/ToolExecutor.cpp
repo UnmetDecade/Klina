@@ -231,6 +231,40 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::RunAttempt(
         return m_Deps.journal.Update(record);
     };
 
+    // Cancellation before the send barrier is provably unsent: no permit was
+    // requested and no handler ran. Record a definitive Failed attempt so the
+    // journal never leaves a Prepared row for work the user did not want.
+    // Once the barrier opens the request is no longer cancellable; the
+    // handler observes the token and reports UnknownOutcome if it wrote.
+    if (context.cancellation != nullptr)
+    {
+        const bool cancelled =
+            context.cancellation->IsCancellationRequested();
+        const bool deadline =
+            !cancelled && context.cancellation->IsDeadlineExceeded();
+        if (cancelled || deadline)
+        {
+            const char* evidence =
+                cancelled ? "cancelled_before_dispatch"
+                          : "deadline_before_dispatch";
+            const char* message =
+                cancelled ? "命令已取消，未发送。" : "命令已超时，未发送。";
+            const common::Result<void> failed = FailBeforeDispatch(
+                record, attempt, evidence, message);
+            if (!failed.ok())
+            {
+                return common::Result<domain::ToolCallReceipt>::Err(
+                    failed.GetError());
+            }
+            return common::Result<domain::ToolCallReceipt>::Err(
+                common::MakeError(
+                    cancelled ? common::ErrorCode::Cancelled
+                              : common::ErrorCode::Timeout,
+                    cancelled ? "command cancelled before dispatch"
+                              : "command deadline exceeded before dispatch"));
+        }
+    }
+
     const common::Result<security::DispatchPermit> permit =
         m_Deps.dispatch.Acquire(attempt.id, principal.id,
                                 principal.permission_version);
@@ -425,24 +459,48 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::RunAttempt(
     record.last_detail = outcome.result.detail;
     record.updated_at = now;
 
-    static_cast<void>(WriteAudit(
+    // The handler already ran; a RESULT audit failure must not change the
+    // command outcome or trigger a replay. Record it on the receipt and in
+    // the journal detail so the gap is visible to the caller and after a
+    // restart.
+    const common::Result<void> result_audit = WriteAudit(
         record, attempt, security::AuditPhase::Result,
         std::string("command_") + domain::ToolStatusName(status),
         std::string("failure=") + domain::FailureClassName(failure)
-            + " evidence=" + outcome.evidence_kind));
+            + " evidence=" + outcome.evidence_kind);
 
-    static_cast<void>(
-        m_Deps.dispatch.Complete(permit.Value().id, ToPermitState(status)));
+    const common::Result<void> dispatch_done = m_Deps.dispatch.Complete(
+        permit.Value().id, ToPermitState(status));
 
+    if (!result_audit.ok())
+    {
+        record.last_detail = record.last_detail.empty()
+            ? "result_audit_failed"
+            : record.last_detail + "; result_audit_failed";
+    }
     const common::Result<void> updated = persist();
+
+    domain::ToolCallReceipt receipt = ReceiptFrom(record);
+    receipt.result_audit_persisted = result_audit.ok();
+    if (!result_audit.ok())
+    {
+        receipt.result_audit_error = result_audit.GetError().message;
+        receipt.message += "（结果审计未能持久化）";
+    }
+    receipt.dispatch_completed = dispatch_done.ok();
+    if (!dispatch_done.ok())
+    {
+        receipt.dispatch_error = dispatch_done.GetError().message;
+    }
+    receipt.journal_persisted = updated.ok();
     if (!updated.ok())
     {
+        receipt.journal_error = updated.GetError().message;
         return common::Result<domain::ToolCallReceipt>::Err(
             updated.GetError());
     }
 
-    return common::Result<domain::ToolCallReceipt>::Ok(
-        ReceiptFrom(record));
+    return common::Result<domain::ToolCallReceipt>::Ok(receipt);
 }
 
 common::Result<domain::ToolCallReceipt> ToolExecutor::Submit(
@@ -513,7 +571,10 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::Submit(
     const std::string fingerprint = domain::ComputeRequestFingerprint(
         request.principal, call, definition->schema_version);
 
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    // The global lock only guards the idempotency claim and the durable
+    // preparation record. It is released before the synchronous handler runs
+    // so a slow device/bridge tool cannot serialize unrelated commands.
+    std::unique_lock<std::mutex> lock(m_Mutex);
 
     const std::optional<security::CommandRecord> by_key =
         m_Deps.journal.FindByKey(call.idempotency_key);
@@ -600,6 +661,7 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::Submit(
             return common::Result<domain::ToolCallReceipt>::Err(
                 prepared.GetError());
         }
+        lock.unlock();
         return RunAttempt(record, attempt, request.principal,
                           request.context);
     }
@@ -632,6 +694,7 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::Submit(
             common::ErrorCode::Internal, "could not write prepared audit"));
     }
 
+    lock.unlock();
     return RunAttempt(record, attempt, request.principal, request.context);
 }
 
@@ -657,7 +720,7 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::RetryCommand(
             "command record id is required"));
     }
 
-    std::lock_guard<std::mutex> lock(m_Mutex);
+    std::unique_lock<std::mutex> lock(m_Mutex);
 
     const std::optional<security::CommandRecord> replay =
         m_Deps.journal.FindByRetryRequest(request.retry_request_id);
@@ -829,6 +892,7 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::RetryCommand(
             return common::Result<domain::ToolCallReceipt>::Err(
                 prepared.GetError());
         }
+        lock.unlock();
         return RunAttempt(record, attempt, request.principal,
                           request.context);
     }
@@ -859,6 +923,7 @@ common::Result<domain::ToolCallReceipt> ToolExecutor::RetryCommand(
             common::ErrorCode::Internal, "could not write prepared audit"));
     }
 
+    lock.unlock();
     return RunAttempt(record, attempt, request.principal, request.context);
 }
 

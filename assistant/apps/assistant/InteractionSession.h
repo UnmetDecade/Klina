@@ -230,7 +230,7 @@ public:
     // the session is already Exploring exits to standby immediately; turning
     // it on applies to the next answer and never creates a scene by itself.
     void SetExploration(bool enabled, float inactivityTimeoutSeconds);
-    // Set every frame by the shell: true only when a KHSE scene is installed
+    // Set by the shell when a native scene is on stage
     // and can actually be explored. An answer without one falls back to the
     // standard follow-up window instead of entering an empty mode.
     void SetSceneAvailable(bool available);

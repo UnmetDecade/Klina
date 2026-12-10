@@ -288,8 +288,8 @@ struct AuditClaims
 };
 
 // The bridge reports per-turn tool evidence as a top-level `audit` member of
-// the Completed payload (khse.scene documents reject unknown members, so it
-// cannot live inside `presentation` when the model also sends a scene).
+// the Completed payload (published display artifacts reject unknown members,
+// so it cannot live inside `presentation` when the model also sends a scene).
 // Older payloads and the offline fixtures still carry `presentation.audit`;
 // read the top-level block first and fall back to the nested one so both
 // shapes resolve to the same evidence.

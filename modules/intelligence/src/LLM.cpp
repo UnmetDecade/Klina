@@ -151,7 +151,11 @@ common::Result<PlanProposal> LLMGateway::Propose(const std::string& prompt)
     {
         return common::Result<PlanProposal>::Err(completion.GetError());
     }
-    if (completion.Value().tokens_used > m_Config.max_tokens_per_turn)
+    // Unknown usage is not zero usage: when the provider reported nothing
+    // (and no estimate exists) the budget check cannot fire. The byte-length
+    // check below still bounds the response.
+    const TokenUsage& usage = completion.Value().usage;
+    if (usage.Known() && usage.KnownTotal() > m_Config.max_tokens_per_turn)
     {
         return common::Result<PlanProposal>::Err(common::MakeError(
             common::ErrorCode::Unavailable,
@@ -162,7 +166,15 @@ common::Result<PlanProposal> LLMGateway::Propose(const std::string& prompt)
         return common::Result<PlanProposal>::Err(common::MakeError(
             common::ErrorCode::InvalidArgument, "model returned no text"));
     }
-    return Parse(completion.Value().text);
+    common::Result<PlanProposal> parsed =
+        Parse(completion.Value().text);
+    if (parsed.ok())
+    {
+        // Usage describes the call, even when its output was later rejected
+        // by the parser; only a successful proposal carries it forward.
+        parsed.Value().usage = completion.Value().usage;
+    }
+    return parsed;
 }
 
 } // namespace klina::intelligence

@@ -160,7 +160,7 @@ public:
 
     domain::ToolExecution Execute(const domain::ToolCall& call,
                                   const domain::Principal&,
-                                  const domain::TaskContext&) override
+                                  const domain::TaskContext& context) override
     {
         const std::optional<std::string> device_id =
             DeviceIdArgument(call);
@@ -170,8 +170,9 @@ public:
                            domain::FailureClass::SchemaInvalid);
         }
 
-        const home::HomeWriteOutcome result =
-            m_Gateway->SetPower(domain::DeviceId(*device_id), m_On);
+        const home::HomeWriteOutcome result = m_Gateway->SetPower(
+            domain::DeviceId(*device_id), m_On,
+            context.cancellation.get());
         if (!result.ok())
         {
             return FromOutcome(call, result, "抱歉，设备没有响应。");
@@ -213,7 +214,7 @@ public:
 
     domain::ToolExecution Execute(const domain::ToolCall& call,
                                   const domain::Principal&,
-                                  const domain::TaskContext&) override
+                                  const domain::TaskContext& context) override
     {
         const std::optional<std::string> device_id =
             DeviceIdArgument(call);
@@ -228,9 +229,9 @@ public:
                            domain::FailureClass::SchemaInvalid);
         }
 
-        const home::HomeWriteOutcome result =
-            m_Gateway->SetBrightness(domain::DeviceId(*device_id),
-                                     *brightness);
+        const home::HomeWriteOutcome result = m_Gateway->SetBrightness(
+            domain::DeviceId(*device_id), *brightness,
+            context.cancellation.get());
         if (!result.ok())
         {
             return FromOutcome(call, result, "抱歉，设备没有响应。");

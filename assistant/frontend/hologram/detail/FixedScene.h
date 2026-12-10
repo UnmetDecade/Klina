@@ -3,9 +3,8 @@
 // The fixed scene.
 //
 // A home-device command always renders the same subject instead of a
-// brain-authored scene: an audited device constellation. It is the pre-KHSE
-// 2D stage (badge constellation) restored as its own drawing module, because
-// its look is authored geometry, not a document a model can reproduce.
+// brain-authored scene: an audited device constellation drawn from authored
+// geometry rather than a document a model can reproduce.
 //
 // Weather is not a fixed scene: the brain authors that visual like any other
 // answer and nothing here draws or routes it.

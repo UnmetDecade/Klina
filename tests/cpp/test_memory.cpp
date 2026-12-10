@@ -1,7 +1,10 @@
 #include "doctest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "klina/common/Time.h"
 #include "klina/common/Uuid.h"
@@ -327,4 +330,222 @@ TEST_CASE("Recall respects the byte budget and import stays idempotent")
 
     const auto erased = manager.Forget(principal, exported.Value().front().memory_id);
     CHECK(erased.ok());
+}
+
+TEST_CASE("Recall reaches early high-value memories past a thousand newer rows")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal principal = MakePrincipal();
+
+    // Written first, so it is the oldest row. The old implementation only
+    // scanned the newest 1000 rows and could never reach it.
+    const auto target = manager.Remember(
+        principal, MakeWrite(MemoryKind::Project, "needle-target 项目", "金色轨道"),
+        true);
+    REQUIRE(target.ok());
+
+    for (int index = 0; index < 1200; ++index)
+    {
+        const auto noise = manager.Remember(
+            principal,
+            MakeWrite(MemoryKind::Project, "noise " + std::to_string(index),
+                      "filler"),
+            true);
+        REQUIRE(noise.ok());
+    }
+
+    MemoryRecallOptions options;
+    options.limit = 5;
+    const auto recalled =
+        manager.RecallWithStats(principal, "needle-target", options);
+    REQUIRE(recalled.ok());
+    REQUIRE(recalled.Value().records.size() == 1);
+    CHECK(recalled.Value().records.front().memory_id == target.Value());
+    // Candidates are read in pages wider than the old single scan.
+    CHECK(recalled.Value().stats.pages >= 2);
+    CHECK(recalled.Value().stats.scanned > 1000);
+}
+
+TEST_CASE("Chinese queries without spaces match character bigrams")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal principal = MakePrincipal();
+
+    REQUIRE(manager
+                .Remember(principal,
+                          MakeWrite(MemoryKind::Project, "客厅灯光", "暖白"),
+                          true)
+                .ok());
+    REQUIRE(manager
+                .Remember(principal,
+                          MakeWrite(MemoryKind::Project, "卧室温度", "22 度"),
+                          true)
+                .ok());
+
+    const auto recalled = manager.Recall(principal, "客厅的灯", 10);
+    REQUIRE(recalled.ok());
+    REQUIRE(recalled.Value().size() == 1);
+    CHECK(recalled.Value().front().key == "客厅灯光");
+}
+
+TEST_CASE("Mixed model numbers and tags are recallable")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal principal = MakePrincipal();
+
+    REQUIRE(manager
+                .Remember(principal,
+                          MakeWrite(MemoryKind::Project, "门口摄像头", "V853"),
+                          true)
+                .ok());
+    const auto by_model = manager.Recall(principal, "v853摄像头", 10);
+    REQUIRE(by_model.ok());
+    REQUIRE(by_model.Value().size() == 1);
+    CHECK(by_model.Value().front().key == "门口摄像头");
+
+    MemoryWrite tagged = MakeWrite(MemoryKind::Project, "视觉主题", "橙色");
+    tagged.tags = {"日落"};
+    REQUIRE(manager.Remember(principal, tagged, true).ok());
+    const auto by_tag = manager.Recall(principal, "日落", 10);
+    REQUIRE(by_tag.ok());
+    REQUIRE(by_tag.Value().size() == 1);
+    CHECK(by_tag.Value().front().key == "视觉主题");
+}
+
+TEST_CASE("Recall excludes expired and superseded rows and reports filters")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal principal = MakePrincipal();
+
+    MemoryRecord expired = MakeMemory(true);
+    expired.owner_id = principal.id;
+    expired.key = "日落提醒";
+    expired.value = "已过期";
+    expired.expires_at = Now() - std::chrono::seconds(5);
+    REQUIRE(stores.Value()->Save(expired).ok());
+
+    const auto first = manager.Remember(
+        principal, MakeWrite(MemoryKind::Project, "日落模式", "旧值"), true);
+    REQUIRE(first.ok());
+    const auto second = manager.Remember(
+        principal, MakeWrite(MemoryKind::Project, "日落模式", "新值"), true);
+    REQUIRE(second.ok());
+    CHECK(first.Value() != second.Value());
+    REQUIRE(manager
+                .Remember(principal,
+                          MakeWrite(MemoryKind::Project, "其他设置", "无关"),
+                          true)
+                .ok());
+
+    MemoryRecallOptions options;
+    options.limit = 10;
+    options.trace = true;
+    const auto recalled =
+        manager.RecallWithStats(principal, "日落", options);
+    REQUIRE(recalled.ok());
+    REQUIRE(recalled.Value().records.size() == 1);
+    CHECK(recalled.Value().records.front().memory_id == second.Value());
+    CHECK(recalled.Value().stats.no_match >= 1);
+
+    bool saw_no_match = false;
+    for (const auto& trace : recalled.Value().trace)
+    {
+        if (trace.filter == "no_match")
+        {
+            saw_no_match = true;
+        }
+    }
+    CHECK(saw_no_match);
+}
+
+TEST_CASE("Recall keeps owners and projects isolated")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal owner = MakePrincipal();
+    const Principal other = MakePrincipal();
+
+    const auto mine = manager.Remember(
+        owner, MakeWrite(MemoryKind::Project, "共享主题", "太阳轨道"), true);
+    REQUIRE(mine.ok());
+    const auto theirs = manager.Remember(
+        other, MakeWrite(MemoryKind::Project, "共享主题", "太阳轨道"), true);
+    REQUIRE(theirs.ok());
+
+    const auto recalled = manager.Recall(owner, "太阳轨道", 10);
+    REQUIRE(recalled.ok());
+    REQUIRE(recalled.Value().size() == 1);
+    CHECK(recalled.Value().front().memory_id == mine.Value());
+
+    MemoryWrite alpha = MakeWrite(MemoryKind::Project, "布局", "alpha");
+    alpha.project_id = "alpha";
+    REQUIRE(manager.Remember(owner, alpha, true).ok());
+    MemoryWrite beta = MakeWrite(MemoryKind::Project, "布局", "beta");
+    beta.project_id = "beta";
+    REQUIRE(manager.Remember(owner, beta, true).ok());
+    MemoryWrite global = MakeWrite(MemoryKind::Project, "布局", "全局");
+    REQUIRE(manager.Remember(owner, global, true).ok());
+
+    MemoryRecallOptions options;
+    options.limit = 10;
+    options.project_id = "alpha";
+    const auto scoped =
+        manager.RecallWithStats(owner, "布局", options);
+    REQUIRE(scoped.ok());
+    std::vector<std::string> values;
+    for (const MemoryRecord& record : scoped.Value().records)
+    {
+        values.push_back(record.value);
+    }
+    CHECK(std::find(values.begin(), values.end(), "alpha") != values.end());
+    CHECK(std::find(values.begin(), values.end(), "全局") != values.end());
+    CHECK(std::find(values.begin(), values.end(), "beta") == values.end());
+}
+
+TEST_CASE("Recall marks budget-dropped candidates in the trace")
+{
+    auto stores = SqliteStores::Open(":memory:");
+    REQUIRE(stores.ok());
+    MemoryManager manager(*stores.Value());
+    const Principal principal = MakePrincipal();
+
+    for (int index = 0; index < 3; ++index)
+    {
+        REQUIRE(manager
+                    .Remember(principal,
+                              MakeWrite(MemoryKind::Project,
+                                        "预算主题 " + std::to_string(index),
+                                        std::string(200, 'x')),
+                              true)
+                    .ok());
+    }
+
+    MemoryRecallOptions options;
+    options.limit = 10;
+    options.max_bytes = 256;
+    options.trace = true;
+    const auto recalled =
+        manager.RecallWithStats(principal, "预算主题", options);
+    REQUIRE(recalled.ok());
+    CHECK(recalled.Value().stats.matched == 3);
+    CHECK(recalled.Value().records.size() < 3);
+
+    bool saw_budget = false;
+    for (const auto& trace : recalled.Value().trace)
+    {
+        if (trace.filter == "budget")
+        {
+            saw_budget = true;
+        }
+    }
+    CHECK(saw_budget);
 }

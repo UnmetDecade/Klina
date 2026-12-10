@@ -7,6 +7,7 @@
 #include "klina/console/ConsoleServer.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -19,13 +20,16 @@
 #include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -53,7 +57,17 @@ using Object = common::JsonValue::Object;
 
 constexpr std::size_t kMaxRequestBytes = 16 * 1024;
 constexpr std::size_t kMaxBodyBytes = 8 * 1024;
+// The knowledge editor submits a whole Markdown card. Everything else keeps
+// the 8 KiB control-payload ceiling.
+constexpr std::size_t kMaxKnowledgeBodyBytes = 256 * 1024;
 constexpr std::size_t kMaxPathBytes = 2048;
+
+std::size_t BodyLimitFor(const std::string& target)
+{
+    return target.rfind("/api/knowledge/", 0) == 0
+        ? kMaxKnowledgeBodyBytes
+        : kMaxBodyBytes;
+}
 
 std::string StatusText(int status)
 {
@@ -96,6 +110,10 @@ int StatusForError(common::ErrorCode code)
         return 400;
     case common::ErrorCode::NotFound:
         return 404;
+    case common::ErrorCode::Conflict:
+    case common::ErrorCode::IdempotencyConflict:
+    case common::ErrorCode::SubmissionConflict:
+        return 409;
     case common::ErrorCode::PermissionDenied:
     case common::ErrorCode::PolicyDenied:
     case common::ErrorCode::EmergencyStop:
@@ -223,8 +241,11 @@ void SendResponse(int fd, const ConsoleResponse& response)
     head += "Cache-Control: no-store\r\n";
     head += "X-Content-Type-Options: nosniff\r\n";
     head += "Referrer-Policy: no-referrer\r\n";
+    // Scripts are external files under /assets; style attributes remain in
+    // the page templates, so inline styles stay allowed until they are
+    // converted to classes.
     head += "Content-Security-Policy: default-src 'self'; "
-            "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; "
             "img-src 'self' data:\r\n";
     head += "Connection: close\r\n\r\n";
     if (!SendAll(fd, head))
@@ -281,6 +302,58 @@ std::string UrlDecode(std::string_view input)
         output.push_back(character);
     }
     return output;
+}
+
+std::string ContentTypeForPath(const std::string& path)
+{
+    const std::size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos)
+    {
+        return "application/octet-stream";
+    }
+    std::string extension = path.substr(dot);
+    for (char& character : extension)
+    {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+    }
+    if (extension == ".css")
+    {
+        return "text/css; charset=utf-8";
+    }
+    if (extension == ".js" || extension == ".mjs")
+    {
+        return "application/javascript; charset=utf-8";
+    }
+    if (extension == ".json")
+    {
+        return "application/json; charset=utf-8";
+    }
+    if (extension == ".svg")
+    {
+        return "image/svg+xml";
+    }
+    if (extension == ".png")
+    {
+        return "image/png";
+    }
+    if (extension == ".jpg" || extension == ".jpeg")
+    {
+        return "image/jpeg";
+    }
+    if (extension == ".webp")
+    {
+        return "image/webp";
+    }
+    if (extension == ".woff2")
+    {
+        return "font/woff2";
+    }
+    if (extension == ".woff")
+    {
+        return "font/woff";
+    }
+    return "application/octet-stream";
 }
 
 using Parameters = std::map<std::string, std::string>;
@@ -617,6 +690,7 @@ std::string AssistantSettingsJson(const intelligence::AssistantBook& book,
     });
     root["appearance"] = JsonValue(Object{
         {"voice", JsonValue(book.appearance.voice)},
+        {"subtitles", JsonValue(book.appearance.subtitles)},
         {"effects",
          JsonValue(Object{
              {"core_glow", JsonValue(book.appearance.effects.coreGlow)},
@@ -704,6 +778,8 @@ common::Result<void> ConsoleServer::Start()
         return common::Result<void>::Err(common::MakeError(
             common::ErrorCode::InvalidArgument, "web index path is empty"));
     }
+    m_WebRoot =
+        std::filesystem::path(m_Options.web_index_path).parent_path().string();
     std::ifstream input(m_Options.web_index_path, std::ios::binary);
     if (!input)
     {
@@ -1002,11 +1078,14 @@ void ConsoleServer::HandleConnection(int client_fd)
                                    "invalid Content-Length"));
             return;
         }
-        if (parsed > kMaxBodyBytes)
+        const std::size_t body_limit = BodyLimitFor(request.target);
+        if (parsed > body_limit)
         {
             SendResponse(client_fd,
                          JsonError(413, "payload_too_large",
-                                   "request body exceeds 8 KiB"));
+                                   body_limit == kMaxKnowledgeBodyBytes
+                                       ? "knowledge body exceeds 256 KiB"
+                                       : "request body exceeds 8 KiB"));
             return;
         }
         content_length = static_cast<std::size_t>(parsed);
@@ -1020,11 +1099,14 @@ void ConsoleServer::HandleConnection(int client_fd)
             break;
         }
         body.append(buffer, static_cast<std::size_t>(received));
-        if (body.size() > kMaxBodyBytes)
+        const std::size_t body_limit = BodyLimitFor(request.target);
+        if (body.size() > body_limit)
         {
             SendResponse(client_fd,
                          JsonError(413, "payload_too_large",
-                                   "request body exceeds 8 KiB"));
+                                   body_limit == kMaxKnowledgeBodyBytes
+                                       ? "knowledge body exceeds 256 KiB"
+                                       : "request body exceeds 8 KiB"));
             return;
         }
     }
@@ -1120,6 +1202,81 @@ std::string ConsoleServer::UnavailableOverview(const std::string& reason) const
     return JsonValue(std::move(root)).Dump();
 }
 
+ConsoleResponse ConsoleServer::ServeStatic(const std::string& relative)
+{
+    if (relative.empty()
+        || relative.find('\0') != std::string::npos
+        || relative.find('\\') != std::string::npos)
+    {
+        return JsonError(404, "not_found", "asset not found");
+    }
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const fs::path root = fs::canonical(fs::path(m_WebRoot), error);
+    if (error)
+    {
+        return JsonError(404, "not_found", "asset root unavailable");
+    }
+    const fs::path candidate =
+        fs::weakly_canonical(root / fs::path(relative), error);
+    if (error)
+    {
+        return JsonError(404, "not_found", "asset not found");
+    }
+    const std::string root_text = root.string();
+    const std::string candidate_text = candidate.string();
+    if (candidate_text.size() <= root_text.size()
+        || candidate_text.compare(0, root_text.size(), root_text) != 0
+        || candidate_text[root_text.size()] != '/')
+    {
+        return JsonError(404, "not_found", "asset not found");
+    }
+
+    const int fd =
+        ::open(candidate_text.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return JsonError(404, "not_found", "asset not found");
+    }
+    struct stat info
+    {
+    };
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_size < 0
+        || static_cast<std::uint64_t>(info.st_size) > 16u * 1024u * 1024u)
+    {
+        ::close(fd);
+        return JsonError(404, "not_found", "asset not readable");
+    }
+    std::string body(static_cast<std::size_t>(info.st_size), '\0');
+    std::size_t offset = 0;
+    while (offset < body.size())
+    {
+        const ssize_t got =
+            ::read(fd, body.data() + offset, body.size() - offset);
+        if (got < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            ::close(fd);
+            return JsonError(404, "not_found", "asset read failed");
+        }
+        if (got == 0)
+        {
+            break;
+        }
+        offset += static_cast<std::size_t>(got);
+    }
+    ::close(fd);
+    body.resize(offset);
+    ConsoleResponse response;
+    response.content_type = ContentTypeForPath(candidate_text);
+    response.body = std::move(body);
+    return response;
+}
+
 ConsoleResponse ConsoleServer::Route(const ConsoleRequest& request)
 {
     ConsoleResponse response;
@@ -1159,6 +1316,52 @@ ConsoleResponse ConsoleServer::Route(const ConsoleRequest& request)
         if (path == "/api/memory/command")
         {
             return RouteMemory(request);
+        }
+        if (StartsWith(path, "/api/knowledge/cards/"))
+        {
+            return RouteKnowledge(path, request);
+        }
+        if (StartsWith(path, "/api/sessions/") && EndsWith(path, "/title"))
+        {
+            if (!IsSameOrigin(request))
+            {
+                return JsonError(403, "cross_origin_rejected",
+                                 "cross-origin rename requests are refused");
+            }
+            if (!IsJsonContentType(request))
+            {
+                return JsonError(400, "bad_request",
+                                 "rename requests must be application/json");
+            }
+            const std::string id = UrlDecode(path.substr(
+                14, path.size() - 14 - std::string("/title").size()));
+            JsonValue body;
+            if (id.empty() || id.size() > 100
+                || !JsonValue::TryParse(request.body, body)
+                || !body.IsObject())
+            {
+                return JsonError(400, "bad_request",
+                                 "invalid session id or body");
+            }
+            const std::string title = body.StringOr("title", "");
+            if (m_Devices == nullptr)
+            {
+                return JsonError(503, "unavailable", "daemon unavailable");
+            }
+            const auto renamed = m_Devices->RenameSession(id, title);
+            if (!renamed.ok())
+            {
+                return JsonError(StatusForError(renamed.GetError().code),
+                                 common::ErrorCodeName(
+                                     renamed.GetError().code),
+                                 renamed.GetError().message);
+            }
+            Object root;
+            root["session_id"] = JsonValue(id);
+            root["title"] = JsonValue(title);
+            root["renamed"] = JsonValue(true);
+            return ConsoleResponse{200, "application/json; charset=utf-8",
+                                   JsonValue(std::move(root)).Dump()};
         }
         if (StartsWith(path, "/api/tasks/") && EndsWith(path, "/cancel"))
         {
@@ -1303,6 +1506,15 @@ ConsoleResponse ConsoleServer::Route(const ConsoleRequest& request)
                                JsonValue(std::move(root)).Dump()};
     }
 
+    if (StartsWith(path, "/assets/"))
+    {
+        if (request.method != "GET")
+        {
+            return JsonError(405, "method_not_allowed",
+                             "static assets are read-only");
+        }
+        return ServeStatic(UrlDecode(path.substr(8)));
+    }
     if (path == "/" || path == "/index.html")
     {
         ConsoleResponse page;
@@ -2105,6 +2317,73 @@ ConsoleResponse ConsoleServer::RouteMemory(const ConsoleRequest& request)
                            forwarded.Value()};
 }
 
+ConsoleResponse ConsoleServer::RouteKnowledge(const std::string& path,
+                                              const ConsoleRequest& request)
+{
+    if (!IsSameOrigin(request))
+    {
+        return JsonError(403, "cross_origin_rejected",
+                         "cross-origin knowledge writes are refused");
+    }
+    if (!IsJsonContentType(request))
+    {
+        return JsonError(400, "bad_request",
+                         "knowledge writes must be application/json");
+    }
+    constexpr const char* kPrefix = "/api/knowledge/cards/";
+    const std::string rest = path.substr(std::string_view(kPrefix).size());
+    const std::size_t slash = rest.find('/');
+    const std::string card_id = UrlDecode(rest.substr(0, slash));
+    const std::string action =
+        slash == std::string::npos ? std::string() : rest.substr(slash + 1);
+
+    common::Result<std::string> result = common::Result<std::string>::Err(
+        common::MakeError(common::ErrorCode::NotFound,
+                          "unknown knowledge action"));
+    if (action.empty())
+    {
+        result = ConsoleAssets::KnowledgeCreate(m_Options.environment, card_id,
+                                                request.body);
+    }
+    else if (action == "update")
+    {
+        result = ConsoleAssets::KnowledgeUpdate(m_Options.environment, card_id,
+                                                request.body);
+    }
+    else if (action == "archive")
+    {
+        result = ConsoleAssets::KnowledgeArchive(m_Options.environment,
+                                                 card_id);
+    }
+    else if (action == "restore")
+    {
+        result = ConsoleAssets::KnowledgeRestore(m_Options.environment,
+                                                 card_id);
+    }
+    else if (action.rfind("versions/", 0) == 0
+             && EndsWith(action, "/restore"))
+    {
+        const std::string number = action.substr(
+            9, action.size() - 9 - std::string("/restore").size());
+        char* end = nullptr;
+        const long revision = std::strtol(number.c_str(), &end, 10);
+        if (end == nullptr || *end != '\0' || revision <= 0 || revision > 100000)
+        {
+            return JsonError(400, "bad_request", "invalid revision");
+        }
+        result = ConsoleAssets::KnowledgeRestoreVersion(
+            m_Options.environment, card_id, static_cast<int>(revision));
+    }
+    if (!result.ok())
+    {
+        const common::Error& error = result.GetError();
+        return JsonError(StatusForError(error.code),
+                         common::ErrorCodeName(error.code), error.message);
+    }
+    return ConsoleResponse{200, "application/json; charset=utf-8",
+                           result.Value()};
+}
+
 ConsoleResponse ConsoleServer::RouteVisualLifecycle(
     const std::string& artifact_id, const ConsoleRequest& request)
 {
@@ -2399,6 +2678,16 @@ ConsoleResponse ConsoleServer::RouteAssistantSettings(
                 return JsonError(400, "invalid_voice", "voice must be a string");
             }
             appearance.voice = Trim(voice_value->AsString());
+        }
+        const JsonValue* subtitles_value = body.Find("subtitles");
+        if (subtitles_value != nullptr)
+        {
+            if (!subtitles_value->IsBool())
+            {
+                return JsonError(400, "invalid_subtitles",
+                                 "subtitles must be a boolean");
+            }
+            appearance.subtitles = subtitles_value->AsBool();
         }
         // Kernel accents are independent switches; any key left out keeps its
         // current value, and a non-boolean is rejected instead of coerced.

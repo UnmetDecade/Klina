@@ -30,7 +30,6 @@
 #include "frontend/hologram/detail/Dof.h"
 #include "frontend/hologram/detail/FixedScene.h"
 #include "frontend/hologram/detail/HologramInternal.h"
-#include "frontend/hologram/detail/KhseAnnotations.h"
 #include "frontend/hologram/detail/PrimitiveDraw.h"
 
 // Stage B (visual feedback loop): encode the audited frame as JPEG so the MCP
@@ -78,7 +77,7 @@ struct HologramRenderer::Impl
     // same depth prepass and additive colour pass as the meshes, so a loop can
     // pass behind a planet instead of painting over it.
     std::unique_ptr<Shader> line3dShader;
-    // One GPU mesh per shared CPU resource. A KHSE turn owns its mesh
+    // One GPU mesh per shared CPU resource. A 3D turn owns its mesh
     // resources: when the turn is replaced they are freed, and the allocator
     // hands the same address to the next document's meshes. A cache keyed by
     // the raw pointer alone would then draw the previous turn's geometry for
@@ -112,7 +111,6 @@ struct HologramRenderer::Impl
     std::unique_ptr<Shader> glowShader;
     std::unique_ptr<Shader> textShader;
     std::unique_ptr<Shader> backgroundShader;
-    std::unique_ptr<Shader> backdropShader;
     std::unique_ptr<Shader> brightShader;
     std::unique_ptr<Shader> blurShader;
     std::shared_ptr<Shader> outputShader;
@@ -201,8 +199,6 @@ struct HologramRenderer::Impl
         backgroundShader = std::make_unique<Shader>(
             assetDir + "/shaders/postprocess.vert",
             assetDir + "/shaders/" + kBackgroundShader);
-        backdropShader = std::make_unique<Shader>(
-            KhseBackdropVertexSource(), KhseBackdropFragmentSource());
         brightShader = std::make_unique<Shader>(
             assetDir + "/shaders/postprocess.vert",
             assetDir + "/shaders/hdr_bright.frag");
@@ -419,7 +415,7 @@ struct HologramRenderer::Impl
         TrimMesh3DCache();
 
         // Upper-left key light by default (the old screen-space bodies' light).
-        // A frame may raise it towards the top of the frame; mixed KHSE scenes
+        // A frame may raise it towards the top of the frame; mixed 3D scenes
         // do, because a near-axis light flattens a body seen from the side.
         const glm::vec3 lightDirView = glm::normalize(stage3d.keyLight);
 
@@ -560,7 +556,7 @@ struct HologramRenderer::Impl
             shader.SetUniform("uView", stage3d.lines.camera.view);
             shader.SetUniform("uViewProjection",
                               stage3d.lines.camera.viewProjection);
-            // Lines follow the batch's own depth window: a KHSE scene sizes it
+            // Lines follow the batch's own depth window: a 3D scene sizes it
             // around its real subject, other frames keep the stage constants.
             shader.SetUniform("uFogColor", fogColor);
             shader.SetUniform("uFogNear", stage3d.lines.fogNear);
@@ -656,15 +652,16 @@ struct HologramRenderer::Impl
         {
             GLCall(glBlendFunc(GL_SRC_ALPHA, GL_ONE));
         }
-        // KHSE scenes opt into surfaces per part. A home-scene frame keeps the
-        // old "draw every body" behaviour; a KHSE wireframe frame paints only
+        // 3D scenes opt into surfaces per part. A home-scene frame keeps the
+        // old "draw every body" behaviour; a wireframe frame paints only
         // the parts whose appearance asks for a face, while the ribbon pass
         // still supplies every part's structural edges.
         const bool paintAll = !stage3d.wireframe;
         if (paintAll || paintsSurfaces)
         {
-            GLCall(glBlendFunc(
-                GL_SRC_ALPHA, alphaSurfaces ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE));
+            GLCall(glBlendFunc(GL_SRC_ALPHA, alphaSurfaces
+                                                 ? GL_ONE_MINUS_SRC_ALPHA
+                                                 : GL_ONE));
             if (alphaSurfaces)
             {
                 // Transparent casings need a stable back-to-front order; a
@@ -734,7 +731,7 @@ struct HologramRenderer::Impl
         // Edges are emissive strokes. Once real surfaces are painted they
         // become outlines instead: additive white over a lit body burns to a
         // bleached band, so in the mixed mode the strokes composite in alpha
-        // and darken/enrich the surface they trace. A pure wireframe KHSE
+        // and darken/enrich the surface they trace. A pure wireframe 3D scene
         // frame keeps the additive hologram look.
         GLCall(glBlendFunc(GL_SRC_ALPHA,
                            (alphaSurfaces && paintsSurfaces)
@@ -909,17 +906,16 @@ struct HologramRenderer::Impl
         frame3d.Clear();
         frame.scene3d = &frame3d;
 
-        const bool sceneBackdrop = state.extra3d != nullptr
-            && state.extra3d->backdrop.enabled;
-        if (!state.blackBackdrop && !sceneBackdrop)
+        if (!state.blackBackdrop)
         {
             PushStars(scene, palette, time, state.dpr, frame);
         }
         BuildFrame(scene, project, palette, time, speed, pulse,
                    thinkMix, speakMix, state.audioLevel,
                    center, radius, state.dpr, state.effects, core);
-        PushPresentationSignal(core, time, state.activityMix, state.errorMix,
-                               center, radius, state.dpr, palette);
+        PushPresentationSignal(core, time, state.activityMix,
+                               state.errorMix, center, radius, state.dpr,
+                               palette);
         if (dock > 0.0005f)
         {
             TransformGeometry(core, center, coreCenter, coreScale);
@@ -943,58 +939,6 @@ struct HologramRenderer::Impl
         PushVoiceSynapse(frame, time, thinkMix,
                          width, height, state.dpr, palette);
 
-        // Caller-built true-3D content (KHSE): meshes, effect ribbons,
-        // particles and the document backdrop. Meshes and ribbons join the
-        // same depth prepass and receive their structural edges from the
-        // wireframe pass below; particles are converted to the existing
-        // textured point-sprite batch after that pass.
-        if (state.extra3d != nullptr)
-        {
-            frame3d.meshes.insert(frame3d.meshes.end(),
-                                  state.extra3d->meshes.begin(),
-                                  state.extra3d->meshes.end());
-            if (!state.extra3d->lines.vertices.empty())
-            {
-                frame3d.lines.camera = state.extra3d->lines.camera;
-                frame3d.lines.vertices.insert(
-                    frame3d.lines.vertices.end(),
-                    state.extra3d->lines.vertices.begin(),
-                    state.extra3d->lines.vertices.end());
-            }
-            frame3d.particles.insert(frame3d.particles.end(),
-                                     state.extra3d->particles.begin(),
-                                     state.extra3d->particles.end());
-            if (state.extra3d->backdrop.enabled)
-            {
-                frame3d.backdrop = state.extra3d->backdrop;
-            }
-            frame3d.wireframe = frame3d.wireframe || state.extra3d->wireframe;
-            // The blending contract and the key light are part of the KHSE
-            // frame, not of the host frame: dropping them here silently ran
-            // every mixed-surface scene down the additive wireframe path.
-            frame3d.surfaceBlend = state.extra3d->surfaceBlend;
-            frame3d.keyLight = state.extra3d->keyLight;
-            frame3d.keyLightColor = state.extra3d->keyLightColor;
-            frame3d.keyLightIntensity = state.extra3d->keyLightIntensity;
-        }
-
-        // KHSE annotations: the layout module already decided where every
-        // label sits, which labels are hidden, and how each leader is routed.
-        // Leaders go into the HUD line batch (text is drawn last, so the
-        // strokes stay under the glyphs).
-        if (state.khseText != nullptr)
-        {
-            for (const detail::KhseAnnotationLeader& leader :
-                 state.khseText->leaders)
-            {
-                PushLine(frame.lines, leader.from, leader.to, leader.color,
-                         leader.width);
-            }
-            for (const TextRun& run : state.khseText->runs)
-            {
-                PushText(frame, textAtlas, run);
-            }
-        }
         // Live reply text is last: it stays legible over a scene, and a
         // partial sentence is better than a silent screen while TTS or the
         // artifact catches up.
@@ -1003,7 +947,7 @@ struct HologramRenderer::Impl
             PushText(frame, textAtlas, *state.replyText);
         }
 
-        // KHSE wireframe: derive the structural edges from every mesh instance
+        // 3D wireframe: derive the structural edges from every mesh instance
         // once all layers have submitted geometry. The meshes themselves stay
         // in the list as depth-only occluders, which is what removes hidden
         // edges when the colour pass skips surface fills.
@@ -1025,68 +969,25 @@ struct HologramRenderer::Impl
         GLCall(glDisable(GL_DEPTH_TEST));
         GLCall(glDisable(GL_BLEND));
 
-        if (frame3d.backdrop.enabled)
-        {
-            // The document owns the field: gradient, glow, stars and nebula.
-            const Backdrop3D& backdrop = frame3d.backdrop;
-            backdropShader->Bind();
-            backdropShader->SetUniform("uResolution",
-                                       glm::vec2(static_cast<float>(width),
-                                                 static_cast<float>(height)));
-            backdropShader->SetUniform("uTime", time);
-            backdropShader->SetUniform("uTopColor", backdrop.topColor);
-            backdropShader->SetUniform("uBottomColor", backdrop.bottomColor);
-            backdropShader->SetUniform("uGlowColor", backdrop.glowColor);
-            backdropShader->SetUniform(
-                "uGlowCenter",
-                glm::vec2(backdrop.glowCenter.x * static_cast<float>(width),
-                          backdrop.glowCenter.y * static_cast<float>(height)));
-            backdropShader->SetUniform(
-                "uGlowRadius",
-                backdrop.glowSize * static_cast<float>(std::max(width, height)));
-            backdropShader->SetUniform("uGlowStrength", backdrop.glowStrength);
-            backdropShader->SetUniform("uStars", backdrop.stars);
-            backdropShader->SetUniform("uNebula", backdrop.nebula);
-            backdropShader->SetUniform("uVignette", backdrop.vignette);
-            int modeIndex = 1;
-            if (backdrop.mode == "solid") { modeIndex = 0; }
-            else if (backdrop.mode == "starfield") { modeIndex = 2; }
-            else if (backdrop.mode == "nebula") { modeIndex = 3; }
-            else if (backdrop.mode == "atmosphere") { modeIndex = 4; }
-            else if (backdrop.mode == "grid") { modeIndex = 5; }
-            else if (backdrop.mode == "noise") { modeIndex = 6; }
-            else if (backdrop.mode == "minimal") { modeIndex = 7; }
-            backdropShader->SetUniform("uMode", modeIndex);
-            backdropShader->SetUniform("uParallax", backdrop.parallax);
-            backdropShader->SetUniform("uGrid", backdrop.grid);
-            backdropShader->SetUniform("uHaze", backdrop.haze);
-            screenArray.Bind();
-            GLCall(glDrawArrays(GL_TRIANGLES, 0, 6));
-            screenArray.Unbind();
-            backdropShader->Unbind();
-        }
-        else
-        {
-            backgroundShader->Bind();
-            backgroundShader->SetUniform(
-                "uResolution",
-                glm::vec2(static_cast<float>(width),
-                          static_cast<float>(height)));
-            // The background haze travels with the orb: as it docks, the hot
-            // spot moves from the centre out to the Focus scene instead of
-            // staying behind at a place nothing occupies any more.
-            const glm::vec2 hazeCenter = center;
-            const float hazeRadius =
-                static_cast<float>(std::max(width, height)) * 0.68f;
-            backgroundShader->SetUniform("uCenter", hazeCenter);
-            backgroundShader->SetUniform("uHazeRadius", hazeRadius);
-            backgroundShader->SetUniform(
-                "uBlackout", state.blackBackdrop ? 1.0f : 0.0f);
-            screenArray.Bind();
-            GLCall(glDrawArrays(GL_TRIANGLES, 0, 6));
-            screenArray.Unbind();
-            backgroundShader->Unbind();
-        }
+        backgroundShader->Bind();
+        backgroundShader->SetUniform(
+            "uResolution",
+            glm::vec2(static_cast<float>(width),
+                      static_cast<float>(height)));
+        // The background haze travels with the orb: as it docks, the hot
+        // spot moves from the centre out to the Focus scene instead of
+        // staying behind at a place nothing occupies any more.
+        const glm::vec2 hazeCenter = center;
+        const float hazeRadius =
+            static_cast<float>(std::max(width, height)) * 0.68f;
+        backgroundShader->SetUniform("uCenter", hazeCenter);
+        backgroundShader->SetUniform("uHazeRadius", hazeRadius);
+        backgroundShader->SetUniform(
+            "uBlackout", state.blackBackdrop ? 1.0f : 0.0f);
+        screenArray.Bind();
+        GLCall(glDrawArrays(GL_TRIANGLES, 0, 6));
+        screenArray.Unbind();
+        backgroundShader->Unbind();
 
         // True 3D sits between the backdrop and the 2D canvas, but it renders
         // into its own HDR target so its depth can be sampled. The DOF pass
@@ -1192,7 +1093,7 @@ struct HologramRenderer::Impl
                 starShader->Bind();
                 ApplySoftParticles(*starShader, frame3d, softParticles,
                                    resolution);
-                starShader->SetUniform("uAtlas", 0);
+                    starShader->SetUniform("uAtlas", 0);
                 starAtlas->Bind(0);
                 Renderer::DrawArrays(
                     starArray, *starShader, GL_POINTS,
@@ -1203,7 +1104,7 @@ struct HologramRenderer::Impl
                 spriteShader->Bind();
                 ApplySoftParticles(*spriteShader, frame3d, softParticles,
                                    resolution);
-                Renderer::DrawArrays(
+                    Renderer::DrawArrays(
                     starArray, *spriteShader, GL_POINTS,
                     static_cast<GLsizei>(frame.starSprites.size()));
             }

@@ -118,6 +118,17 @@ int main(int argc, char** argv)
     }
     std::printf("task: %s\n", handle.Value().task_id.Value().ToString().c_str());
 
+    // The daemon has one shared event queue: whoever polls first drains it.
+    // The desktop assistant adopts turns submitted elsewhere by watching that
+    // queue, so a waiting CLI steals the reply from the window. Scripted
+    // sessions (screen recording) set KLINA_SAY_NO_WAIT=1 to submit and leave
+    // the events to the desktop. Default behaviour is unchanged.
+    if (Environment("KLINA_SAY_NO_WAIT") == "1")
+    {
+        client.Disconnect();
+        return 0;
+    }
+
     // Ephemeral stream diagnostics: the same events the desktop previews.
     // Off unless the daemon was also started with KLINA_TURN_STREAM=1.
     const bool stream_enabled = Environment("KLINA_TURN_STREAM") == "1";

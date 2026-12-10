@@ -124,6 +124,8 @@ struct AssistantAppearance
 {
     std::string voice = "zf_001";
     AssistantEffects effects;
+    // Bottom-of-window reply text. Off by default: the visual is the answer.
+    bool subtitles = false;
 };
 
 // What the desktop does after a reply finishes speaking.

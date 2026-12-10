@@ -14,6 +14,7 @@ uniform float uNear;
 uniform float uFar;
 uniform float uFadeDistance;
 
+
 out vec4 outColor;
 
 // Mirrors detail/Dof.h. A plain HUD glow keeps view depth 0 and is unaffected.
@@ -41,6 +42,5 @@ void main()
 
     // Linear ramp, like the canvas radial gradient this replaces.
     float falloff = max(0.0, 1.0 - r);
-    outColor = vec4(vColor.rgb,
-                    vColor.a * falloff * ParticleVisibility());
+    outColor = vec4(vColor.rgb, vColor.a * falloff * ParticleVisibility());
 }

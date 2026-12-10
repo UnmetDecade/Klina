@@ -45,14 +45,14 @@ class StaticAssetLicenseTest(unittest.TestCase):
     def test_every_static_package_has_source_license_version_and_hashes(self):
         ledger = (ASSETS / "ASSETS_LICENSES.md").read_text(encoding="utf-8")
         packages = []
-        for directory in sorted((ASSETS / "models").iterdir()):
-            manifest_path = directory / "manifest.json"
-            if manifest_path.is_file():
-                packages.append((directory, manifest_path))
-        for directory in sorted((ASSETS / "textures").iterdir()):
-            manifest_path = directory / "manifest.json"
-            if manifest_path.is_file():
-                packages.append((directory, manifest_path))
+        for category in ("models", "textures"):
+            base = ASSETS / category
+            if not base.is_dir():
+                continue
+            for directory in sorted(base.iterdir()):
+                manifest_path = directory / "manifest.json"
+                if manifest_path.is_file():
+                    packages.append((directory, manifest_path))
         icons = ASSETS / "icons"
         if (icons / "manifest.json").is_file():
             packages.append((icons, icons / "manifest.json"))

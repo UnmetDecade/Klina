@@ -108,7 +108,7 @@ struct DisplayResourceUsage
 };
 
 // The Display Host is the single owner of display instances. It does not
-// understand Three.js scenes, SVG or KHSE: it validates the artifact, creates
+// understand Three.js scenes, SVG or GLB: it validates the artifact, creates
 // the requested backend, enforces limits and forwards lifecycle calls.
 //
 // One host owns at most `max_instances` live displays and at most

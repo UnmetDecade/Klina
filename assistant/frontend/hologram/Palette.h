@@ -72,4 +72,9 @@ inline constexpr const char* kOutputShader = "jarvis_dual_output.frag";
 // a theme; there is nothing to select or reload.
 const Palette& OrbPalette();
 
+// Ink-on-paper palette for the light desktop shell. Every slot keeps its
+// meaning: cool structure becomes a deep glacier teal, the warm accents stay
+// amber but dark enough to read on paper, and the wide ambient washes turn
+// into pale tints instead of light sources. Selected by the renderer only;
+// the dark palette above remains the default.
 } // namespace klina::hologram

@@ -1,0 +1,120 @@
+:root {
+    color-scheme: light;
+
+    /* Semantic palette in an Apple-like register: neutral greys, white
+       surfaces and the system blue for primary actions. Status colours are
+       never reused for primary actions. Text tokens meet WCAG AA 4.5:1 on
+       #FFFFFF and #F5F5F7. */
+    --app-bg: #F5F5F7;
+    --surface: #FFFFFF;
+    --surface-muted: #F5F5F7;
+    --text-primary: #1D1D1F;    /* Apple near-black */
+    --text-secondary: #515154;  /* 7.5:1 on white */
+    --border: #D2D2D7;          /* Apple separator */
+    --brand: #0071E3;           /* Apple system blue, 4.7:1 with white text */
+    --brand-hover: #0066CC;
+    --success: #248A3D;
+    --warning: #9A5B00;
+    --danger: #D70015;
+    --info: #0071E3;
+
+    /* Backwards-compatible aliases used by the existing page styles. */
+    --paper: var(--app-bg);
+    --paper-deep: #F5F5F7;
+    --paper-raised: var(--surface);
+    --graphite: #ECECF0;
+    --graphite-2: #E3E3E8;
+    --ink-deep: #1D1D1F;
+    --line: rgba(0, 0, 0, 0.08);
+    --line-strong: rgba(0, 0, 0, 0.16);
+    --ink: var(--text-primary);
+    --ink-2: #3A3A3C;
+    --ink-3: var(--text-secondary);
+    --ink-4: #6E6E73;           /* 5.0:1 on white */
+    --gold: var(--brand);
+    --gold-pale: var(--brand-hover);
+    --gold-rich: var(--brand-hover);
+    --gold-deep: var(--brand-hover);
+    --gold-wash: rgba(0, 113, 227, 0.10);
+    --accent: var(--brand);
+    --accent-2: var(--brand-hover);
+    --accent-wash: rgba(0, 113, 227, 0.08);
+    --good: var(--success);
+    --serious: var(--danger);
+    --critical: var(--danger);
+    --violet: #5856D6;
+    --neutral: #8E8E93;
+
+    /* Sidebar surface. A light system-grey rail with a translucent feel,
+       matching macOS sidebars; the white content plane sits beside it. */
+    --sidebar-bg: #F5F5F7;
+    --sidebar-fg: #3A3A3C;
+    --sidebar-muted: #6E6E73;
+    --sidebar-line: rgba(0, 0, 0, 0.08);
+    --sidebar-hover: rgba(0, 0, 0, 0.045);
+    --sidebar-active: #FFFFFF;
+    --sidebar-accent: var(--brand);
+
+    /* Spacing, radius and control sizes. */
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --radius-card: 12px;
+    --radius-control: 8px;
+    --radius-overlay: 16px;
+    --control-height: 36px;
+
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+            "Segoe UI", "Helvetica Neue", Arial,
+            "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  .hidden { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.drawer-open { overflow: hidden; }
+  code, pre, .mono { font-family: var(--mono); }
+  a { color: var(--accent); }
+  ::selection { background: var(--gold-wash); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: var(--graphite-2); border: 3px solid transparent;
+    background-clip: content-box; border-radius: 999px;
+  }
+  ::-webkit-scrollbar-track { background: transparent; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .icon {
+    width: 18px; height: 18px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.8;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .icon-sm { width: 15px; height: 15px; }
+
+  .skip {
+    position: fixed; left: 16px; top: -60px; z-index: 100;
+    padding: 8px 14px; border-radius: var(--radius-control);
+    background: var(--brand); color: #FFFFFF; font-weight: 500;
+    text-decoration: none; transition: top .15s ease;
+  }
+  .skip:focus { top: 14px; }
+
+  .app {
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    height: 100dvh;
+    overflow: hidden;
+  }

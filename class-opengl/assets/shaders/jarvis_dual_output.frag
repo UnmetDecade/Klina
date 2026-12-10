@@ -43,7 +43,6 @@ void main()
         color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
     }
 
-    // Split tone: cool shadows, warm highlights.
     float luma = dot(color, vec3(0.299, 0.587, 0.114));
     vec3 cool = color * vec3(0.88, 0.96, 1.16);
     vec3 warm = color * vec3(1.07, 1.01, 0.93);

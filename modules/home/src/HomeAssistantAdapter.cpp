@@ -1,5 +1,7 @@
 #include "klina/home/HomeAssistantAdapter.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <chrono>
 #include <optional>
@@ -12,6 +14,19 @@
 
 namespace klina::home
 {
+
+bool PercentageWithinOneStep(int requested, int reported, double step)
+{
+    if (requested == reported)
+    {
+        return true;
+    }
+    if (!(step > 0.0))
+    {
+        return false;
+    }
+    return std::abs(static_cast<double>(reported) - requested) <= step;
+}
 
 namespace
 {
@@ -57,6 +72,18 @@ common::ErrorCode RejectionCode(int status_code)
 // the read-only interface. One request returns entity -> area for every
 // entity, so the console can group devices by area like HA itself does.
 constexpr std::int64_t kAreaCacheMs = 60 * 1000;
+// Verification polls share one deadline. Without it, eight reads with a 5 s
+// client timeout each could block a worker for ~43 s after a write.
+constexpr auto kVerifyDeadline = std::chrono::seconds(6);
+constexpr auto kVerifyInterval = std::chrono::milliseconds(400);
+
+// Returns true when the device's reported percentage is a quantization of the
+// requested one. percentage_step comes from the HA entity attributes; when it
+// is unknown we only accept the exact value rather than "any powered speed".
+bool PercentageMatches(const Device& device, int requested, int reported)
+{
+    return PercentageWithinOneStep(requested, reported, device.percentage_step);
+}
 const char* kAreaTemplate =
     "{% for s in states %}{{ s.entity_id }}|{{ area_id(s.entity_id) or '' }}|"
     "{{ area_name(s.entity_id) or '' }}\n{% endfor %}";
@@ -364,8 +391,19 @@ common::Result<DeviceState> HomeAssistantAdapter::GetState(
 
 HomeWriteOutcome HomeAssistantAdapter::Write(
     const domain::DeviceId& device_id, const char* service,
-    int brightness_percent, bool has_brightness)
+    int brightness_percent, bool has_brightness,
+    const domain::CancellationToken* cancellation)
 {
+    // Cancellation before any HTTP call is provably unsent. The executor
+    // already refuses to dispatch when the token is set; this second check
+    // covers a cancel that lands between the barrier and the handler.
+    if (cancellation != nullptr && cancellation->IsCancellationRequested())
+    {
+        return Failure(common::MakeError(common::ErrorCode::Cancelled,
+                                         "cancelled before the write was sent"),
+                       domain::FailureClass::Canceled, false, true,
+                       "ha_cancelled_before_send");
+    }
     const std::optional<Device> device = m_Registry.Find(device_id);
     if (!device.has_value())
     {
@@ -460,21 +498,55 @@ HomeWriteOutcome HomeAssistantAdapter::Write(
     }
 
     return has_brightness
-        ? VerifyBrightness(*device, brightness_percent)
-        : VerifyPower(*device, std::string(service) == "turn_on");
+        ? VerifyBrightness(*device, brightness_percent, cancellation)
+        : VerifyPower(*device, std::string(service) == "turn_on",
+                      cancellation);
 }
 
-HomeWriteOutcome HomeAssistantAdapter::VerifyPower(const Device& device,
-                                                   bool on)
+HomeWriteOutcome HomeAssistantAdapter::VerifyPower(
+    const Device& device, bool on,
+    const domain::CancellationToken* cancellation)
 {
     // Real devices apply state asynchronously (a fan can take ~2 s), so a
     // single immediate read would report a false mismatch.
     bool saw_state = false;
+    const auto deadline = std::chrono::steady_clock::now() + kVerifyDeadline;
     for (int attempt = 0; attempt < 8; ++attempt)
     {
+        // A cancel after the service call cannot undo it. Stop polling and
+        // report the outcome as unknown rather than claiming success or a
+        // clean failure.
+        if (cancellation != nullptr && cancellation->IsCancellationRequested())
+        {
+            return Failure(common::MakeError(
+                               common::ErrorCode::Cancelled,
+                               "cancelled after the write was sent; the "
+                               "effect is unverified"),
+                           domain::FailureClass::TransportUnknown, true, false,
+                           "ha_cancelled_after_send");
+        }
         if (attempt > 0)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+            {
+                break;
+            }
+            const auto delay = std::min(
+                kVerifyInterval,
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now));
+            if (cancellation != nullptr)
+            {
+                if (cancellation->SleepFor(delay))
+                {
+                    break;
+                }
+            }
+            else
+            {
+                std::this_thread::sleep_for(delay);
+            }
         }
         const common::Result<DeviceState> state = ReadState(device);
         if (!state.ok())
@@ -510,19 +582,49 @@ HomeWriteOutcome HomeAssistantAdapter::VerifyPower(const Device& device,
                    "ha_state_mismatch_after_write");
 }
 
-HomeWriteOutcome HomeAssistantAdapter::VerifyBrightness(const Device& device,
-                                                        int percent)
+HomeWriteOutcome HomeAssistantAdapter::VerifyBrightness(
+    const Device& device, int percent,
+    const domain::CancellationToken* cancellation)
 {
     // Fans are often quantized to a few speeds (this one reports 66% for a 40%
-    // request and 100% for 80%). Accept any powered speed for a fan and report
-    // the device's actual percentage instead of failing on the exact value.
-    const bool is_fan = EntityDomain(device) == "fan";
+    // request and 100% for 80%). Accept a result within one device step of the
+    // request, but never "any powered speed": a fan that reports 1% after an
+    // 80% request must still fail verification.
     bool saw_state = false;
+    const auto deadline = std::chrono::steady_clock::now() + kVerifyDeadline;
     for (int attempt = 0; attempt < 8; ++attempt)
     {
+        if (cancellation != nullptr && cancellation->IsCancellationRequested())
+        {
+            return Failure(common::MakeError(
+                               common::ErrorCode::Cancelled,
+                               "cancelled after the write was sent; the "
+                               "effect is unverified"),
+                           domain::FailureClass::TransportUnknown, true, false,
+                           "ha_cancelled_after_send");
+        }
         if (attempt > 0)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+            {
+                break;
+            }
+            const auto delay = std::min(
+                kVerifyInterval,
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now));
+            if (cancellation != nullptr)
+            {
+                if (cancellation->SleepFor(delay))
+                {
+                    break;
+                }
+            }
+            else
+            {
+                std::this_thread::sleep_for(delay);
+            }
         }
         const common::Result<DeviceState> state = ReadState(device);
         if (!state.ok())
@@ -530,10 +632,8 @@ HomeWriteOutcome HomeAssistantAdapter::VerifyBrightness(const Device& device,
             continue;
         }
         saw_state = true;
-        if (state.Value().available
-            && (state.Value().brightness == percent
-                || (is_fan && state.Value().power
-                    && state.Value().brightness > 0)))
+        if (state.Value().available && state.Value().power
+            && PercentageMatches(device, percent, state.Value().brightness))
         {
             HomeWriteOutcome outcome;
             outcome.succeeded = true;
@@ -562,13 +662,16 @@ HomeWriteOutcome HomeAssistantAdapter::VerifyBrightness(const Device& device,
 }
 
 HomeWriteOutcome HomeAssistantAdapter::SetPower(
-    const domain::DeviceId& device_id, bool on)
+    const domain::DeviceId& device_id, bool on,
+    const domain::CancellationToken* cancellation)
 {
-    return Write(device_id, on ? "turn_on" : "turn_off", 0, false);
+    return Write(device_id, on ? "turn_on" : "turn_off", 0, false,
+                 cancellation);
 }
 
 HomeWriteOutcome HomeAssistantAdapter::SetBrightness(
-    const domain::DeviceId& device_id, int percent)
+    const domain::DeviceId& device_id, int percent,
+    const domain::CancellationToken* cancellation)
 {
     if (percent < 0 || percent > 100)
     {
@@ -578,7 +681,7 @@ HomeWriteOutcome HomeAssistantAdapter::SetBrightness(
                        domain::FailureClass::SchemaInvalid, false, true,
                        "ha_invalid_brightness");
     }
-    return Write(device_id, "turn_on", percent, true);
+    return Write(device_id, "turn_on", percent, true, cancellation);
 }
 
 } // namespace klina::home

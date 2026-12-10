@@ -9,6 +9,7 @@ in vec4 vColor;
 
 uniform sampler2D uAtlas;
 
+
 out vec4 outColor;
 
 void main()

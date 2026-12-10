@@ -21,6 +21,10 @@ public:
 
     common::Result<void> EnsureSession(const domain::SessionId& session_id,
                                        std::string title);
+    // Renames an existing session. Empty titles are rejected; longer titles
+    // are truncated to kMaxTitle exactly like EnsureSession.
+    common::Result<void> RenameSession(const domain::SessionId& session_id,
+                                       const std::string& title);
     common::Result<void> RecordUser(const domain::SessionId& session_id,
                                     const domain::TurnId& turn_id,
                                     std::string_view text);
@@ -43,15 +47,33 @@ private:
     domain::IConversationStore& m_Store;
 };
 
+// Byte safety cap shared with the planner's <local_context> wrapper. Token
+// budgets below are the primary limit; bytes only prevent pathological
+// multi-byte expansion, so the two are never treated as equivalent.
+inline constexpr std::size_t kContextByteCap = 3000;
+
 struct ContextConfig
 {
-    std::size_t max_chars = 4096;
+    // Whole-prompt byte safety cap. Optional sections that would push the
+    // assembled context past it are dropped whole (with a marker) instead of
+    // being cut mid-block. The current-task block is bounded by its own
+    // budget, so it always fits.
+    std::size_t max_chars = kContextByteCap;
     std::size_t max_messages = 10;
     std::size_t max_memories = 5;
-    // Byte budget for the memory section before the overall character limit
-    // applies. Recall also enforces it, so a single huge record cannot crowd
-    // out the conversation.
+    // Byte budget for the memory section; recall enforces it too, so a
+    // single huge record cannot crowd out the conversation.
     std::size_t memory_max_bytes = 2048;
+
+    // Estimated-token budgets (UTF-8 aware approximation, not bytes). Each
+    // section is assembled independently, so a long environment or memory
+    // block cannot starve the current task or the latest conversation turns.
+    // 0 disables that section-specific bound; the global caps still apply.
+    std::size_t max_tokens = 900;
+    std::size_t task_max_tokens = 160;
+    std::size_t environment_max_tokens = 128;
+    std::size_t conversation_max_tokens = 320;
+    std::size_t memory_max_tokens = 160;
 };
 
 // Builds a bounded prompt section. Conversation text is untrusted; local

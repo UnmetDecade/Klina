@@ -654,6 +654,7 @@ AssistantAppearance ParseAppearance(const JsonValue& document)
     {
         appearance.voice = voice;
     }
+    appearance.subtitles = object->BoolOr("subtitles", appearance.subtitles);
     // Kernel accents are optional; missing keys keep the restrained defaults.
     const JsonValue* effects = object->Find("effects");
     if (effects != nullptr && effects->IsObject())
@@ -967,6 +968,7 @@ common::Result<void> WriteAssistantBook(const std::string& runtime_dir,
         {"appearance",
          JsonValue(JsonValue::Object{
              {"voice", JsonValue(book.appearance.voice)},
+             {"subtitles", JsonValue(book.appearance.subtitles)},
              {"effects",
               JsonValue(JsonValue::Object{
                   {"core_glow", JsonValue(book.appearance.effects.coreGlow)},

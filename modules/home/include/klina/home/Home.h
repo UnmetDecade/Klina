@@ -9,6 +9,7 @@
 
 #include "klina/common/Result.h"
 #include "klina/common/Time.h"
+#include "klina/domain/Cancellation.h"
 #include "klina/domain/ToolResult.h"
 #include "klina/domain/ids.h"
 
@@ -111,10 +112,15 @@ public:
     virtual common::Result<std::vector<Device>> Discover() = 0;
     virtual common::Result<DeviceState> GetState(
         const domain::DeviceId& device_id) = 0;
+    // The optional token never aborts a write that may already have been
+    // sent: it stops read-back polling, and the outcome stays
+    // UnknownOutcome if the effect cannot be verified.
     virtual HomeWriteOutcome SetPower(
-        const domain::DeviceId& device_id, bool on) = 0;
+        const domain::DeviceId& device_id, bool on,
+        const domain::CancellationToken* cancellation = nullptr) = 0;
     virtual HomeWriteOutcome SetBrightness(
-        const domain::DeviceId& device_id, int percent) = 0;
+        const domain::DeviceId& device_id, int percent,
+        const domain::CancellationToken* cancellation = nullptr) = 0;
     // Gateways that only speak power/brightness keep this rejection: it is
     // decided before any write leaves the process, so it is provably unsent.
     virtual HomeWriteOutcome SetTargetTemperature(const domain::DeviceId&, int)

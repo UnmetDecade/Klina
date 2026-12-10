@@ -118,6 +118,10 @@ struct TextRun
 {
     std::string utf8;
     glm::vec2 anchor{0.0f, 0.0f};
+    // Default: anchor.y is the top of the first line. Bottom-anchored runs
+    // treat it as the bottom of the whole block, so a wrapped subtitle keeps
+    // its last line inside the screen instead of growing past it.
+    bool bottomAnchor = false;
     scene::TextAlign align = scene::TextAlign::Left;
     float pixelSize = 24.0f;
     float maxWidth = 0.0f; // 0 disables wrapping

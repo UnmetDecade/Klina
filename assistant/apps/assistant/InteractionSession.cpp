@@ -61,7 +61,7 @@ constexpr const char* kCancelSpeech = "已取消。";
 // Visual-first output gate. The decision window is short because the desktop
 // shell answers on the next frame; a shell that never answers must not leave
 // the answer invisible forever. The first-frame deadline is generous because a
-// cold web load or a large KHSE document is compiled in front of the user.
+// cold web load or a large scene compiled in front of the user.
 constexpr float kVisualGateDecisionTimeout = 0.5f;
 constexpr float kVisualGateWarnAt = 5.0f;
 constexpr float kVisualGateTimeout = 20.0f;
@@ -1311,13 +1311,6 @@ void InteractionSession::BeginVisualGate(const std::string& speech)
                 LOG_WARN("Visual gate: reply display has no artifact_id; "
                          "treating it as a non-visual turn");
             }
-        }
-        const common::JsonValue* presentation = payload.Find("presentation");
-        if (!required && presentation != nullptr && presentation->IsObject()
-            && presentation->StringOr("schema", std::string())
-                == "khse.scene")
-        {
-            required = true;
         }
     }
     if (!required)

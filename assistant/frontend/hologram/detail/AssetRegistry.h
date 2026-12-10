@@ -54,10 +54,22 @@ struct AssetManifest
 // pack can be used at runtime.
 bool IsAllowedAssetLicense(std::string_view license);
 
-struct AssetCheckLimits
+// One budget definition shared by the offline --asset-check and every runtime
+// Resolve/LoadMesh path. Keeping a single struct is what stops the CI check
+// and the renderer from disagreeing about what an acceptable asset is.
+struct AssetLimits
 {
     std::size_t maxModelBytes = 1u * 1024u * 1024u;
     std::size_t maxModelTriangles = 20000u;
+    std::size_t maxModelVertices = 200000u;
+    std::size_t maxModelNormals = 200000u;
+    std::size_t maxModelTexCoords = 200000u;
+    // A single OBJ line longer than this is treated as malformed; it bounds
+    // the memory a text-format asset can make one std::getline allocate.
+    std::size_t maxObjLineBytes = 64u * 1024u;
+    // Fan triangulation turns one face with N corners into N-2 triangles;
+    // refuse absurd polygons before building that fan.
+    std::size_t maxFaceCorners = 1024u;
     // Sprite atlases and background/noise textures are heavier than a single
     // low-poly OBJ but still stay well under a 2 MB per-file ceiling.
     std::size_t maxTextureBytes = 2u * 1024u * 1024u;
@@ -95,6 +107,7 @@ class AssetRegistry
 public:
     AssetRegistry();
     explicit AssetRegistry(std::string root);
+    AssetRegistry(std::string root, AssetLimits limits);
 
     // Process-wide registry used by the renderer and the compat LoadMesh.
     static AssetRegistry& Instance();
@@ -122,13 +135,13 @@ public:
     // cached empty Mesh; the failure is logged exactly once per asset.
     const Mesh& LoadMesh(const scene::AssetRef& ref, std::string& error);
 
-    // Offline CI / scene_preview --asset-check. Walks every discovered
+    // Offline CI asset check. Walks every discovered
     // manifest, verifies license, LICENSE file, files, sha256, per-model and
     // per-pack budgets and the whole asset root budget. `report` is suitable
     // for stdout; `failures` is the number of violations.
     bool CheckAll(std::string& report,
                   int& failures,
-                  const AssetCheckLimits& limits = AssetCheckLimits{}) const;
+                  const AssetLimits& limits = AssetLimits{}) const;
 
     // Number of distinct assets whose load has failed and been logged.
     std::size_t FailureCount() const { return m_LoggedFailures.size(); }
@@ -142,6 +155,7 @@ private:
     void LogFailureOnce(const std::string& key, const std::string& error);
 
     std::string m_Root;
+    AssetLimits m_Limits;
     std::map<std::string, AssetPackLocation> m_Locations;
     mutable std::map<std::string, AssetManifest> m_Manifests;
     mutable std::map<std::string, std::string> m_ManifestErrors;

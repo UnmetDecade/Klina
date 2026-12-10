@@ -52,7 +52,7 @@ AUDIT_FILE = os.environ.get("KLINA_MCP_AUDIT_FILE", "")
 # Display publishing. The agent's own web content (HTML/Three.js/Canvas/SVG)
 # is written as a bounded, hash-listed artifact; the desktop's Display Host
 # verifies every file and renders it in an isolated backend. It never enters
-# the KHSE scene IR. Same root resolution as the C++ ArtifactStore.
+# the native scene path. Same root resolution as the C++ ArtifactStore.
 MAX_DISPLAY_FILES = 48
 MAX_DISPLAY_FILE_BYTES = 4 * 1024 * 1024
 MAX_DISPLAY_TOTAL_BYTES = 8 * 1024 * 1024

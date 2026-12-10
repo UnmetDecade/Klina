@@ -37,6 +37,10 @@ enum class ErrorCode
     WriteGateClosed,
     // The peer speaks a different local IPC protocol version.
     ProtocolVersionMismatch,
+    // Cooperative cancellation stopped the operation before any side effect
+    // could be sent. A command that may already have been sent never uses
+    // this code; it stays UnknownOutcome instead.
+    Cancelled,
 };
 
 struct Error

@@ -20,7 +20,6 @@ uniform float uFar;
 uniform float uFocusDistance;
 uniform float uCocStrength;
 uniform float uMaxBlurPixels;
-
 out vec4 FragColor;
 
 float LinearizeDepth(float windowDepth)
@@ -39,7 +38,8 @@ void main()
 {
     float centerDepth = LinearizeDepth(texture(uDepthTexture, v_TexCoords).r);
     float radius = CircleOfConfusion(centerDepth);
-    vec3 center = texture(uSceneTexture, v_TexCoords).rgb;
+    vec4 centerSample = texture(uSceneTexture, v_TexCoords);
+    vec3 center = centerSample.rgb;
 
     // At the focus plane the gather radius is effectively zero; skip the taps
     // entirely so in-focus content is bit-for-bit the source texel.
@@ -66,7 +66,8 @@ void main()
         // is what would otherwise turn a crisp foreground silhouette into a
         // ghost inside an out-of-focus background.
         float sampleWeight = sampleDepth < centerDepth - 0.35 ? 0.0 : 1.0;
-        sum += texture(uSceneTexture, uv).rgb * sampleWeight;
+        vec4 tap = texture(uSceneTexture, uv);
+        sum += tap.rgb * sampleWeight;
         weight += sampleWeight;
     }
 

@@ -94,7 +94,32 @@ DaemonService::DaemonService(Dependencies dependencies)
     , m_MaxQueuedTurns(dependencies.max_queued_turns)
     , m_ShutdownGrace(dependencies.shutdown_grace)
     , m_StreamHub(std::move(dependencies.stream_hub))
+    , m_SessionRenamer(std::move(dependencies.session_renamer))
 {
+}
+
+common::Result<void> DaemonService::RenameSession(
+    const std::string& session_id, const std::string& title)
+{
+    if (!m_SessionRenamer)
+    {
+        return common::Result<void>::Err(common::MakeError(
+            common::ErrorCode::Unavailable,
+            "session rename is not configured on this daemon"));
+    }
+    common::Uuid uuid;
+    if (!common::Uuid::TryParse(session_id, uuid))
+    {
+        return common::Result<void>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument, "session id is malformed"));
+    }
+    if (title.empty() || title.size() > 120)
+    {
+        return common::Result<void>::Err(common::MakeError(
+            common::ErrorCode::InvalidArgument,
+            "session title must be 1..120 UTF-8 bytes"));
+    }
+    return m_SessionRenamer(domain::SessionId(uuid), title);
 }
 
 DaemonService::~DaemonService()
@@ -935,7 +960,8 @@ void DaemonService::OnTaskCommitted(const domain::TaskId& task_id) noexcept
     }
 }
 
-std::vector<domain::AgentTask> DaemonService::RecoverUnfinished()
+std::vector<domain::AgentTask> DaemonService::RecoverUnfinished(
+    std::vector<domain::AgentTask>* persistence_failures)
 {
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
@@ -948,7 +974,7 @@ std::vector<domain::AgentTask> DaemonService::RecoverUnfinished()
     std::vector<domain::AgentTask> recovered;
     try
     {
-        recovered = m_Runtime.RecoverUnfinished();
+        recovered = m_Runtime.RecoverUnfinished(persistence_failures);
     }
     catch (...)
     {

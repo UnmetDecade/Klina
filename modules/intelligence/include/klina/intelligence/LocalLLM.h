@@ -19,6 +19,10 @@ struct LocalLLMConfig
     std::string api_key;
     std::string model;
     int timeout_ms = 60000;
+    // The OpenAI-compatible schema accepts `max_tokens`. Turn this off only
+    // for a server that rejects the field; the post-response length check
+    // still bounds the accepted output either way.
+    bool send_max_tokens = true;
 };
 
 bool LocalLLMConfigured(const LocalLLMConfig& config);

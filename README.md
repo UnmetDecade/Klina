@@ -3,9 +3,10 @@
 Klina 是一个 macOS 优先、本地运行的模块化单体智能助手。桌面端负责呈现与交互，
 守护进程负责唯一的工具执行路径，全部能力默认离线运行。
 
-桌面呈现层使用 KHSE 三维场景引擎；场景文档经过校验与编译后，由全息渲染器
-输出 3D 场景帧，线框、实体面与透明外壳可以逐物体混用。所有能力默认在本机运行，
-设备写入与外部 Agent 调用都需要显式配置。
+桌面呈现层由全息 HUD 与 Web 显示后端组成：大脑用 `display_publish` 发布
+HTML/Three.js/Canvas/SVG 作品，由沙箱化的 WKWebView 承载；光球、家居设备舞台与
+HUD 由原生全息渲染器绘制。所有能力默认在本机运行，设备写入与外部 Agent 调用
+都需要显式配置。
 
 ## 架构概览
 
@@ -38,8 +39,7 @@ class-opengl          渲染引擎源码（上游 Class-OpenGL，MIT；随仓库
 
 ```text
 Agent 自建 HTML/Three.js ──► display_publish ──► 制品清单 ──► DisplayHost
-大脑回传 KHSE 场景文档 ──► Validate ──► Compile ──► PrepareKhseScene
-        ──► SubmitKhseScene ──► 3D 帧（线框/实体/透明混合，无纹理、无 2D 插画）
+        ──► WKWebView（threejs / web / canvas / glb 后端）
 ```
 
 - 外部大脑的默认路径是自行编写 Web 作品并用 MCP `display_publish` 发布；Klina
@@ -56,11 +56,10 @@ Agent 自建 HTML/Three.js ──► display_publish ──► 制品清单 ─�
   10 次预热加 100 次加载/显示/销毁循环并输出 JSON 报告。
 - 第三方素材必须随作品清单逐项记录名称、来源、许可证、版本和 SHA-256，状态始终
   是 `unverified`；Klina 只做记录，不把“已收录”冒充为“已核实可分发”。
-- KHSE 是引擎内部能力：唯一运行时在 `assistant/frontend/khse`，唯一的场景渲染在
-  `assistant/frontend/hologram`。场景文档仍会被校验与渲染，但 `scene_capabilities`、
-  `validate_scene`、`scene_patch`、`scene_edit`、`scene_convert` 不作为 Agent 工具暴露。
-- 场景预算：文档 256 KB（传输 64 KB）、256 个对象、128 段动画、64 个关键帧、
-  32 个标注、16 个镜头、128 个事件。拒绝即诊断，不退化成 2D。
+- 原生渲染只负责光球、家居设备舞台与 HUD；`display_publish` 的作品在独立的
+  WKWebView 后端呈现，支持 CSS/Canvas/SVG/Three.js 与 GLB。
+- 发布预算：单文件 4 MB、总计 8 MB、清单 32 KB，每回合最多两次发布；超限即
+  拒绝并给出诊断。
 
 固定的写入路径：
 

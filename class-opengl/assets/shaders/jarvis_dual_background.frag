@@ -12,7 +12,7 @@ out vec4 FragColor;
 uniform vec2 uResolution;
 uniform vec2 uCenter;
 uniform float uHazeRadius;
-// KHSE pure wireframe requests a black field: the scene itself is the only
+// The home-device stage requests a black field: the devices are the only
 // light source, so the layered navy haze is not drawn.
 uniform float uBlackout;
 

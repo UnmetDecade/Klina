@@ -68,8 +68,11 @@ common::Result<security::CredentialRef> FileCredentialStore::Store(
     }
     const std::string path = m_Directory + "/credential-"
         + common::Uuid::Generate().ToString();
+    // O_NOFOLLOW is defence in depth: the generated name cannot exist, but
+    // the flag means even a planted symlink is never followed.
     const int fd = ::open(path.c_str(),
-                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                          O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+                          0600);
     if (fd < 0)
     {
         return common::Result<security::CredentialRef>::Err(
@@ -77,22 +80,40 @@ common::Result<security::CredentialRef> FileCredentialStore::Store(
                       "cannot create a credential file: "
                           + std::string(std::strerror(errno))));
     }
+    const auto fail = [&](const char* message) {
+        ::close(fd);
+        ::unlink(path.c_str());
+        return common::Result<security::CredentialRef>::Err(
+            FileError(common::ErrorCode::Internal, message));
+    };
     std::size_t offset = 0;
     while (offset < secret.size())
     {
         const ssize_t written =
             ::write(fd, secret.data() + offset, secret.size() - offset);
+        if (written < 0 && errno == EINTR)
+        {
+            continue;
+        }
         if (written <= 0)
         {
-            ::close(fd);
-            ::unlink(path.c_str());
-            return common::Result<security::CredentialRef>::Err(
-                FileError(common::ErrorCode::Internal,
-                          "cannot write a credential file"));
+            return fail("cannot write a credential file");
         }
         offset += static_cast<std::size_t>(written);
     }
-    ::close(fd);
+    // A reference is only handed out once the bytes are durable: fsync
+    // success and a successful close are both required.
+    if (::fsync(fd) != 0)
+    {
+        return fail("cannot make the credential file durable");
+    }
+    if (::close(fd) != 0)
+    {
+        ::unlink(path.c_str());
+        return common::Result<security::CredentialRef>::Err(
+            FileError(common::ErrorCode::Internal,
+                      "cannot close the credential file"));
+    }
     return common::Result<security::CredentialRef>::Ok(
         security::CredentialRef{path});
 }
@@ -106,29 +127,38 @@ common::Result<std::string> FileCredentialStore::Resolve(
             FileError(common::ErrorCode::InvalidArgument,
                       "credential reference is outside the runtime directory"));
     }
+    // Validate the object that is actually read. Opening first with
+    // O_NOFOLLOW and checking fstat on the same descriptor removes the
+    // lstat-then-open race in which a regular file is swapped for a symlink.
+    const int fd = ::open(credential.id.c_str(),
+                          O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+    {
+        const common::ErrorCode code = errno == ENOENT
+            ? common::ErrorCode::NotFound
+            : (errno == ELOOP ? common::ErrorCode::PermissionDenied
+                              : common::ErrorCode::Unavailable);
+        return common::Result<std::string>::Err(
+            FileError(code, "cannot open the credential file"));
+    }
     struct stat info
     {
     };
-    if (!StatPath(credential.id, &info))
+    if (::fstat(fd, &info) != 0)
     {
+        ::close(fd);
         return common::Result<std::string>::Err(
-            FileError(common::ErrorCode::NotFound,
-                      "credential file is missing"));
+            FileError(common::ErrorCode::Unavailable,
+                      "cannot inspect the credential file"));
     }
     if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid()
         || (info.st_mode & 077) != 0)
     {
+        ::close(fd);
         return common::Result<std::string>::Err(
             FileError(common::ErrorCode::PermissionDenied,
                       "credential file must be a 0600 regular file owned by "
                       "the current user"));
-    }
-    const int fd = ::open(credential.id.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return common::Result<std::string>::Err(
-            FileError(common::ErrorCode::Unavailable,
-                      "cannot open the credential file"));
     }
     std::string secret;
     char buffer[1024];

@@ -29,9 +29,11 @@ public:
     common::Result<DeviceState> GetState(
         const domain::DeviceId& device_id) override;
     HomeWriteOutcome SetPower(
-        const domain::DeviceId& device_id, bool on) override;
+        const domain::DeviceId& device_id, bool on,
+        const domain::CancellationToken* cancellation = nullptr) override;
     HomeWriteOutcome SetBrightness(
-        const domain::DeviceId& device_id, int percent) override;
+        const domain::DeviceId& device_id, int percent,
+        const domain::CancellationToken* cancellation = nullptr) override;
     HomeWriteOutcome SetTargetTemperature(
         const domain::DeviceId& device_id, int celsius) override;
 

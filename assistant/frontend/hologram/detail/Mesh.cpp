@@ -4,12 +4,14 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <numeric>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -100,23 +102,61 @@ int ParseSmoothGroup(const std::string& token)
     return static_cast<int>(value);
 }
 
-Mesh ParseObj(const std::string& path)
+Mesh ParseObj(const std::string& path, const AssetLimits& limits,
+              std::string& error)
 {
     Mesh mesh;
+    error.clear();
+
+    // Check the file budget before opening: a text parser must never start
+    // streaming an oversized asset just to discover the size.
+    std::error_code sizeError;
+    const std::uintmax_t fileBytes = std::filesystem::file_size(path,
+                                                                sizeError);
+    if (sizeError)
+    {
+        error = "cannot size OBJ: " + sizeError.message();
+        return mesh;
+    }
+    if (fileBytes > limits.maxModelBytes)
+    {
+        error = "OBJ is over the " + std::to_string(limits.maxModelBytes)
+            + "-byte budget";
+        return mesh;
+    }
 
     std::ifstream stream(path);
     if (!stream)
     {
-        LOG_WARN("Mesh: cannot open " << path);
+        error = "cannot open OBJ";
         return mesh;
     }
+
+    const auto fail = [&error](const std::string& message) {
+        error = message;
+        return Mesh{};
+    };
 
     int currentSmoothGroup = 0;
     std::string line;
     while (std::getline(stream, line))
     {
+        // One pathological line (e.g. a face with millions of tokens) is a
+        // malformed asset, not something to allocate first and inspect later.
+        if (line.size() > limits.maxObjLineBytes)
+        {
+            return fail("OBJ line exceeds the "
+                        + std::to_string(limits.maxObjLineBytes)
+                        + "-byte budget");
+        }
         if (line.compare(0, 2, "v ") == 0)
         {
+            if (mesh.positions.size() >= limits.maxModelVertices)
+            {
+                return fail("OBJ has more than "
+                            + std::to_string(limits.maxModelVertices)
+                            + " vertices");
+            }
             std::istringstream values(line.substr(2));
             glm::vec3 position(0.0f);
             values >> position.x >> position.y >> position.z;
@@ -124,6 +164,12 @@ Mesh ParseObj(const std::string& path)
         }
         else if (line.compare(0, 3, "vn ") == 0)
         {
+            if (mesh.normals.size() >= limits.maxModelNormals)
+            {
+                return fail("OBJ has more than "
+                            + std::to_string(limits.maxModelNormals)
+                            + " normals");
+            }
             std::istringstream values(line.substr(3));
             glm::vec3 normal(0.0f);
             values >> normal.x >> normal.y >> normal.z;
@@ -131,6 +177,12 @@ Mesh ParseObj(const std::string& path)
         }
         else if (line.compare(0, 3, "vt ") == 0)
         {
+            if (mesh.texCoords.size() >= limits.maxModelTexCoords)
+            {
+                return fail("OBJ has more than "
+                            + std::to_string(limits.maxModelTexCoords)
+                            + " texture coordinates");
+            }
             std::istringstream values(line.substr(3));
             glm::vec2 texCoord(0.0f);
             // The optional third component is the OBJ `w`; the hologram
@@ -153,12 +205,24 @@ Mesh ParseObj(const std::string& path)
             std::string token;
             while (values >> token)
             {
+                if (corners.size() >= limits.maxFaceCorners)
+                {
+                    return fail("OBJ face has more than "
+                                + std::to_string(limits.maxFaceCorners)
+                                + " corners");
+                }
                 const ObjCorner corner = ParseCorner(
                     token, static_cast<int>(mesh.positions.size()),
                     static_cast<int>(mesh.texCoords.size()),
                     static_cast<int>(mesh.normals.size()));
-                if (corner.position >= 0
-                    && corner.position < static_cast<int>(mesh.positions.size()))
+                if (corner.position >= static_cast<int>(mesh.positions.size()))
+                {
+                    return fail("OBJ face references vertex index "
+                                + std::to_string(corner.position + 1)
+                                + " but the file has "
+                                + std::to_string(mesh.positions.size()));
+                }
+                if (corner.position >= 0)
                 {
                     corners.push_back(corner);
                 }
@@ -168,6 +232,12 @@ Mesh ParseObj(const std::string& path)
             // authored normal indices and the active smoothing group.
             for (std::size_t i = 2; i < corners.size(); ++i)
             {
+                if (mesh.triangles.size() >= limits.maxModelTriangles)
+                {
+                    return fail("OBJ has more than "
+                                + std::to_string(limits.maxModelTriangles)
+                                + " triangles");
+                }
                 MeshTriangle triangle;
                 triangle.a = corners[0].position;
                 triangle.b = corners[i - 1].position;
@@ -183,11 +253,19 @@ Mesh ParseObj(const std::string& path)
             }
         }
     }
+    if (stream.bad())
+    {
+        return fail("cannot read OBJ");
+    }
 
     if (mesh.positions.empty() || mesh.triangles.empty())
     {
+        error = "OBJ has no geometry";
         LOG_WARN("Mesh: no geometry in " << path);
-        return mesh;
+        // A failed load must not expose half-built geometry: callers treat an
+        // unloaded Mesh as "draw the manifest placeholder", and stale vertex
+        // buffers here would otherwise be inspected as if they were valid.
+        return fail("OBJ has no geometry");
     }
 
     // Authored normals are only usable when every corner references a valid
@@ -278,9 +356,16 @@ std::string ContentRoot()
 #endif
 }
 
-Mesh LoadObjMesh(const std::string& path)
+Mesh LoadObjMesh(const std::string& path, const AssetLimits& limits,
+                 std::string* error)
 {
-    return ParseObj(path);
+    std::string localError;
+    Mesh mesh = ParseObj(path, limits, localError);
+    if (error != nullptr)
+    {
+        *error = localError;
+    }
+    return mesh;
 }
 
 std::shared_ptr<const MeshResource3D> BuildRenderMesh3D(const Mesh& mesh,

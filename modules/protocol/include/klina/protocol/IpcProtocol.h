@@ -74,6 +74,9 @@ enum class IpcKind
     // forwards the bounded payload to the bridge, and visual_library.py
     // remains the only writer (durable lifecycle table + idempotency audit).
     VisualProjectLifecycle,
+    // Rename one conversation session. Payload: {"session_id":"<uuid>",
+    // "title":"..."} (1..120 UTF-8 bytes). The daemon owns the title write.
+    RenameSession,
 };
 
 const char* IpcKindName(IpcKind kind);
@@ -113,6 +116,17 @@ common::Result<client::TurnHandle> DecodeTurnHandlePayload(
 
 common::Result<std::string> EncodeTaskIdPayload(const domain::TaskId& task_id);
 common::Result<domain::TaskId> DecodeTaskIdPayload(std::string_view json);
+
+struct RenameSessionRequest
+{
+    std::string session_id;
+    std::string title;
+};
+
+common::Result<std::string> EncodeRenameSessionPayload(
+    const RenameSessionRequest& request);
+common::Result<RenameSessionRequest> DecodeRenameSessionPayload(
+    std::string_view json);
 
 std::string EncodePollPayload(std::size_t max_events);
 common::Result<std::size_t> DecodePollPayload(std::string_view json);

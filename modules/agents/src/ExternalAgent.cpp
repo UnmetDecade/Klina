@@ -1,7 +1,7 @@
 #include "klina/agents/ExternalAgent.h"
 
 #include <algorithm>
-#include <set>
+#include <map>
 #include <utility>
 
 namespace klina::agents
@@ -49,7 +49,7 @@ common::Result<void> ValidateProposal(const ExternalAgentProposal& proposal,
             "external agent proposed too many tool calls"));
     }
 
-    std::set<std::string> seen;
+    std::map<std::string, std::size_t> per_tool;
     std::size_t total_arguments = 0;
     for (const domain::PlannedToolCall& call : proposal.calls)
     {
@@ -72,11 +72,12 @@ common::Result<void> ValidateProposal(const ExternalAgentProposal& proposal,
                 ErrorCode::PermissionDenied,
                 "external agent proposed a tool it does not own"));
         }
-        if (!seen.insert(call.tool_id).second)
+        const std::size_t used = ++per_tool[call.tool_id];
+        if (used > limits.max_calls_per_tool)
         {
             return common::Result<void>::Err(MakeError(
                 ErrorCode::InvalidArgument,
-                "external agent proposed the same tool twice"));
+                "external agent proposed the same tool too many times"));
         }
         for (const auto& argument : call.arguments)
         {

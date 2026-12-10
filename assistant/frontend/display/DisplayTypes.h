@@ -10,7 +10,7 @@
 // Display Host contracts. The host unifies lifecycle, input routing, sizing,
 // capture and security; it deliberately does NOT unify scene formats. A
 // backend keeps whatever internal representation it needs (Three.js scene,
-// SVG document, KHSE compiled scene) and only implements this contract.
+// SVG document, GLB asset) and only implements this contract.
 
 namespace klina::display
 {

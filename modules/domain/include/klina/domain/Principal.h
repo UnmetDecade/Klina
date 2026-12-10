@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
+#include "klina/domain/Cancellation.h"
 #include "klina/domain/ids.h"
 
 namespace klina::domain
@@ -28,6 +30,11 @@ struct TaskContext
     TaskId task_id;
     TurnId turn_id;
     CorrelationId correlation_id;
+    // Optional cooperative cancellation for the owning task. Null means the
+    // caller has no way to cancel; handlers must still observe their own
+    // HTTP timeout. A set token only stops future steps; it never claims a
+    // side effect was rolled back.
+    std::shared_ptr<CancellationToken> cancellation;
 };
 
 } // namespace klina::domain

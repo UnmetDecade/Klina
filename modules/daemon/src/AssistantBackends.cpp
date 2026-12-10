@@ -215,8 +215,8 @@ common::Result<agents::ExternalAgentProposal> ParseProposal(
     if (presentation != nullptr && presentation->IsObject())
     {
         std::string serialized = presentation->Dump();
-        // Same 64 KB budget as the client Completed payload and the khse
-        // validator; an oversized document is dropped, never truncated.
+        // Same 64 KB budget as the client Completed payload; an oversized
+        // document is dropped, never truncated.
         if (serialized.size() <= 64u * 1024u)
         {
             proposal.presentation = std::move(serialized);

@@ -157,6 +157,37 @@ TEST_CASE("ArtifactStore resolves and verifies listed files")
     fs::remove_all(root);
 }
 
+TEST_CASE("ArtifactStore re-verifies the bytes it returns from one open")
+{
+    const fs::path root = MakeRoot();
+    fs::create_directories(root);
+    WriteArtifact(root, "dtamper", {{"index.html", "<html>demo</html>"}});
+
+    const auto parsed = ParseArtifactManifest(
+        ManifestFor("dtamper", {{"index.html", "<html>demo</html>"}}),
+        32u * 1024u, 64u, 8u * 1024u * 1024u);
+    REQUIRE(parsed.ok);
+    ArtifactStore store(root.string(), Limits{});
+    ResolvedArtifact resolved;
+    std::string error;
+    REQUIRE(store.Resolve(parsed.artifact, resolved, error));
+
+    // Same length, different bytes, swapped in after Resolve verified the
+    // file. The read must hash the bytes it returns, not trust the earlier
+    // check.
+    WriteFile(root / "dtamper" / "index.html", "<html>dEmo</html>");
+    std::string bytes;
+    std::string mime;
+    CHECK_FALSE(store.ReadFile(resolved, "index.html", bytes, mime, error));
+    CHECK(bytes.empty());
+
+    WriteFile(root / "dtamper" / "index.html", "<html>demo</html>");
+    REQUIRE(store.ReadFile(resolved, "index.html", bytes, mime, error));
+    CHECK(bytes == "<html>demo</html>");
+
+    fs::remove_all(root);
+}
+
 TEST_CASE("ArtifactStore rejects size, hash and symlink mismatches")
 {
     const fs::path root = MakeRoot();

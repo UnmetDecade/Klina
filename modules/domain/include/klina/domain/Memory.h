@@ -262,6 +262,21 @@ struct MemoryRecord
     }
 };
 
+// Candidate narrowing for recall, pushed into the store so the manager never
+// has to load an owner's entire history. Expired, rejected and superseded
+// rows are excluded by the query itself; approval and scoring stay in the
+// manager, where the policy lives.
+struct MemoryQuery
+{
+    PrincipalId owner_id;
+    // Empty recalls global and project-scoped memories.
+    std::string project_id;
+    common::Timestamp now{};
+    bool include_unverified = true;
+    std::size_t limit = 256;
+    std::size_t offset = 0;
+};
+
 class IMemoryStore
 {
 public:
@@ -277,6 +292,12 @@ public:
         MemoryKind kind, const std::string& key) const = 0;
     virtual std::vector<MemoryRecord> ListByOwner(
         const PrincipalId& owner_id, std::size_t limit) const = 0;
+    // Narrowed, paginated recall candidates: the caller's own unexpired,
+    // non-rejected, non-superseded records (optionally project-scoped and
+    // verified-only), newest first. Pagination is offset-based on that stable
+    // order.
+    virtual std::vector<MemoryRecord> ListCandidates(
+        const MemoryQuery& query) const = 0;
     virtual common::Result<void> Erase(const MemoryId& memory_id) = 0;
     // Best-effort recall usage marker. Unknown ids are ignored.
     virtual common::Result<void> Touch(const std::vector<MemoryId>& ids,

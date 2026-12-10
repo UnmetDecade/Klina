@@ -74,6 +74,22 @@ public:
         const ConsoleEnvironment& environment);
     static common::Result<std::string> KnowledgeCard(
         const ConsoleEnvironment& environment, const std::string& card_id);
+    // User-card writes. Built-in cards under the source tree stay read-only;
+    // these operate only beneath <runtime_dir>/knowledge. Updates snapshot the
+    // previous revision and reject a stale expected_version with Conflict.
+    static common::Result<std::string> KnowledgeCreate(
+        const ConsoleEnvironment& environment, const std::string& card_id,
+        const std::string& body);
+    static common::Result<std::string> KnowledgeUpdate(
+        const ConsoleEnvironment& environment, const std::string& card_id,
+        const std::string& body);
+    static common::Result<std::string> KnowledgeArchive(
+        const ConsoleEnvironment& environment, const std::string& card_id);
+    static common::Result<std::string> KnowledgeRestore(
+        const ConsoleEnvironment& environment, const std::string& card_id);
+    static common::Result<std::string> KnowledgeRestoreVersion(
+        const ConsoleEnvironment& environment, const std::string& card_id,
+        int revision);
 
     static common::Result<std::string> StorageOverview(
         const ConsoleEnvironment& environment);

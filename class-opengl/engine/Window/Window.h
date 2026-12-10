@@ -13,7 +13,8 @@ public:
     // context and its framebuffer without ever showing a window, for headless
     // renders: an offscreen tool must not flash a window over the desktop.
     Window(int width, int height, const std::string& title, bool vsync = true,
-           int msaaSamples = 4, bool visible = true);
+           int msaaSamples = 4, bool visible = true, bool fullscreen = false,
+           int monitorIndex = -1, const std::string& monitorName = "");
     ~Window();
 
     Window(const Window&) = delete;

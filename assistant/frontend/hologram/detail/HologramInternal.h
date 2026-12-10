@@ -13,16 +13,13 @@
 //   OrbFrame.cpp       per-frame orb geometry from that data
 //   SceneStage.cpp     shared world stage camera and floor
 //   Scene3D.cpp        true-3D frame helpers and the geometry camera
-//   KhseAdapter.cpp    KHSE scene -> Frame3D/FrameGeometry conversion
-//   KhseGlm.cpp        serialized scene values -> glm types
-//   KhseAnnotations.cpp scene annotations -> screen text quads
 //   Mesh.cpp           .obj loading used by shipped assets
 //   TextAtlas.cpp      CJK text atlas, wrapping and layout
 //   Sha256.cpp / AssetRegistry.cpp  content packs and integrity
 //   Renderer.cpp       GL pipeline, bloom and the public entry points
 //
-// Scenes themselves arrive as `khse.scene` documents and are compiled by the
-// khse library; no file here parses or branches on a scene protocol.
+// Scenes are published display bundles hosted by the web display backend; the
+// renderer only draws the orb, the native home-device stage and the HUD.
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +30,7 @@
 #include <glm/glm.hpp>
 
 #include "frontend/hologram/HologramRenderer.h"
+#include "frontend/hologram/detail/AssetRegistry.h"
 #include "frontend/hologram/detail/Scene3D.h"
 #include "frontend/hologram/detail/TextAtlas.h"
 
@@ -643,9 +641,13 @@ struct MeshStyle
     float highlight = 0.0f;  // 0..1, brightens a powered device
 };
 
-// Parses any .obj by absolute path. No caching: AssetRegistry owns the shared
-// cache, while --asset-check wants an independent parse.
-Mesh LoadObjMesh(const std::string& path);
+// Parses any .obj by absolute path under the shared asset budget. No caching:
+// AssetRegistry owns the shared cache, while --asset-check wants an
+// independent parse. On failure the returned Mesh is unloaded (no partial
+// geometry is exposed) and `error`, when given, receives a structured reason.
+Mesh LoadObjMesh(const std::string& path,
+                 const AssetLimits& limits = AssetLimits{},
+                 std::string* error = nullptr);
 // Converts parsed OBJ data into a render-ready indexed mesh for the true-3D
 // channel. Normal selection, in priority order: authored `vn`; otherwise OBJ
 // `s` smoothing groups; otherwise 60-degree adjacency clusters. Vertices are

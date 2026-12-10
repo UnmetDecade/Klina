@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <set>
+#include <string>
 #include <utility>
 
+#include "klina/common/Log.h"
 
 namespace klina::intelligence
 {
@@ -132,6 +134,7 @@ common::Result<domain::AgentPlan> TaskPlanner::Interpret(
     plan.reply = proposal.reply;
     plan.rationale = proposal.rationale;
     plan.presentation = proposal.presentation;
+    plan.usage = proposal.usage;
     for (const domain::PlannedToolCall& call : proposal.calls)
     {
         if (catalog.count(call.tool_id) == 0)
@@ -155,6 +158,30 @@ common::Result<domain::AgentPlan> TaskPlanner::Plan(
     {
         return common::Result<domain::AgentPlan>::Err(proposal.GetError());
     }
+    // One line per model call: no prompt, no reply, no credential. Unknown
+    // usage prints as "unknown", never as 0.
+    const domain::TokenUsage& usage = proposal.Value().usage;
+    LOG_INFO("llm usage: provider="
+             << (usage.provider.empty() ? "unknown" : usage.provider)
+             << " model=" << (usage.model.empty() ? "unknown" : usage.model)
+             << " source=" << domain::UsageSourceName(usage.source)
+             << " input="
+             << (usage.input_known ? std::to_string(usage.input_tokens)
+                                   : std::string("unknown"))
+             << " output="
+             << (usage.output_known ? std::to_string(usage.output_tokens)
+                                    : std::string("unknown"))
+             << " total="
+             << (usage.total_known ? std::to_string(usage.total_tokens)
+                                   : std::string("unknown"))
+             << " cache_read="
+             << (usage.cache_read_known
+                     ? std::to_string(usage.cache_read_tokens)
+                     : std::string("unknown"))
+             << " cache_write="
+             << (usage.cache_write_known
+                     ? std::to_string(usage.cache_write_tokens)
+                     : std::string("unknown")));
     return Interpret(proposal.Value(), available);
 }
 

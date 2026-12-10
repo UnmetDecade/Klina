@@ -373,3 +373,133 @@ TEST_CASE("Static asset package detail is bounded and traversal safe")
     CHECK_FALSE(missing.ok());
     CHECK(missing.GetError().code == klina::common::ErrorCode::NotFound);
 }
+
+TEST_CASE("User knowledge cards create, version, archive and restore")
+{
+    TempRoot temp;
+    temp.Write("knowledge/visual/cards/domain/builtin.md",
+               "---\nid: builtin\ntype: principle\ntitle: 内置卡\n---\n"
+               "# 内置卡\n");
+    ScopedSourceRoot source(temp.root.string());
+
+    ConsoleEnvironment environment;
+    environment.runtime_dir = (temp.root / "runtime").string();
+
+    const std::string create_body =
+        R"({"title":"用户卡","type":"technique","scope":["2d","3d"],)"
+        R"("summary":"摘要","body":"## 构图\n第一版正文"})";
+    const auto created =
+        ConsoleAssets::KnowledgeCreate(environment, "user-note", create_body);
+    REQUIRE(created.ok());
+    const JsonValue first = Parse(created.Value());
+    CHECK(first.StringOr("card_id", "") == "user-note");
+    CHECK(first.StringOr("origin", "") == "user");
+    CHECK(first.BoolOr("editable", false));
+    CHECK(first.IntOr("revision", 0) == 1);
+    CHECK(first.StringOr("body", "").find("第一版正文")
+          != std::string::npos);
+    CHECK(first.StringOr("content_sha", "").size() == 16);
+
+    // Ids are validated before touching the filesystem, and user cards may
+    // not shadow built-in ids.
+    const auto traversal = ConsoleAssets::KnowledgeCreate(
+        environment, "../escape", create_body);
+    CHECK_FALSE(traversal.ok());
+    CHECK(traversal.GetError().code
+          == klina::common::ErrorCode::InvalidArgument);
+    const auto shadow =
+        ConsoleAssets::KnowledgeCreate(environment, "builtin", create_body);
+    CHECK_FALSE(shadow.ok());
+    CHECK(shadow.GetError().code == klina::common::ErrorCode::Conflict);
+    CHECK_FALSE(
+        ConsoleAssets::KnowledgeCreate(environment, "user-note", create_body)
+            .ok());
+
+    const auto listed = ConsoleAssets::KnowledgeVisual(environment);
+    REQUIRE(listed.ok());
+    const JsonValue list_document = Parse(listed.Value());
+    CHECK(list_document.BoolOr("writable", false));
+    CHECK(list_document.IntOr("count", -1) == 2);
+    bool saw_user_card = false;
+    for (const JsonValue& item : list_document.Find("items")->Items())
+    {
+        if (item.StringOr("card_id", "") == "user-note")
+        {
+            saw_user_card = true;
+            CHECK(item.StringOr("origin", "") == "user");
+            CHECK(item.BoolOr("editable", false));
+        }
+        else
+        {
+            CHECK(item.StringOr("origin", "") == "builtin");
+            CHECK_FALSE(item.BoolOr("editable", true));
+        }
+    }
+    CHECK(saw_user_card);
+
+    const std::string update_body =
+        R"({"title":"用户卡","type":"technique","scope":["2d"],)"
+        R"("summary":"摘要","body":"## 构图\n第二版正文",)"
+        R"("expected_version":"1"})";
+    const auto updated =
+        ConsoleAssets::KnowledgeUpdate(environment, "user-note", update_body);
+    REQUIRE(updated.ok());
+    const JsonValue second = Parse(updated.Value());
+    CHECK(second.IntOr("revision", 0) == 2);
+    CHECK(second.StringOr("body", "").find("第二版正文")
+          != std::string::npos);
+    const JsonValue* versions = second.Find("versions");
+    REQUIRE(versions != nullptr);
+    CHECK(versions->IntOr("current_revision", 0) == 2);
+    REQUIRE(versions->Find("items") != nullptr);
+    REQUIRE(versions->Find("items")->Items().size() == 1);
+    CHECK(versions->Find("items")->Items()[0].IntOr("revision", 0) == 1);
+
+    // A stale expected_version is a conflict, not a silent overwrite.
+    const auto stale =
+        ConsoleAssets::KnowledgeUpdate(environment, "user-note", update_body);
+    CHECK_FALSE(stale.ok());
+    CHECK(stale.GetError().code == klina::common::ErrorCode::Conflict);
+
+    // Built-in cards stay read-only through the update path.
+    const auto builtin_update =
+        ConsoleAssets::KnowledgeUpdate(environment, "builtin", update_body);
+    CHECK_FALSE(builtin_update.ok());
+    CHECK(builtin_update.GetError().code
+          == klina::common::ErrorCode::NotFound);
+
+    const auto restored =
+        ConsoleAssets::KnowledgeRestoreVersion(environment, "user-note", 1);
+    REQUIRE(restored.ok());
+    const JsonValue restored_document = Parse(restored.Value());
+    CHECK(restored_document.StringOr("body", "").find("第一版正文")
+          != std::string::npos);
+    CHECK(restored_document.IntOr("revision", 0) == 1);
+
+    const auto archived =
+        ConsoleAssets::KnowledgeArchive(environment, "user-note");
+    REQUIRE(archived.ok());
+    CHECK(Parse(archived.Value()).BoolOr("archived", false));
+    const auto missing_detail =
+        ConsoleAssets::KnowledgeCard(environment, "user-note");
+    CHECK_FALSE(missing_detail.ok());
+
+    const auto after_archive = ConsoleAssets::KnowledgeVisual(environment);
+    REQUIRE(after_archive.ok());
+    const JsonValue archived_document = Parse(after_archive.Value());
+    CHECK(archived_document.IntOr("count", -1) == 1);
+    REQUIRE(archived_document.Find("archived_items") != nullptr);
+    REQUIRE(archived_document.Find("archived_items")->Items().size() == 1);
+    CHECK(archived_document.Find("archived_items")
+              ->Items()[0]
+              .StringOr("card_id", "")
+          == "user-note");
+
+    const auto unarchived =
+        ConsoleAssets::KnowledgeRestore(environment, "user-note");
+    REQUIRE(unarchived.ok());
+    CHECK(Parse(unarchived.Value()).StringOr("origin", "") == "user");
+    const auto final_list = ConsoleAssets::KnowledgeVisual(environment);
+    REQUIRE(final_list.ok());
+    CHECK(Parse(final_list.Value()).IntOr("count", -1) == 2);
+}

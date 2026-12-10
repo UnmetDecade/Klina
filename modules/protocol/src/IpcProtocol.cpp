@@ -159,6 +159,8 @@ const char* IpcKindName(IpcKind kind)
         return "reindex_visual_projects";
     case IpcKind::VisualProjectLifecycle:
         return "visual_project_lifecycle";
+    case IpcKind::RenameSession:
+        return "rename_session";
     }
     return "unknown";
 }
@@ -263,6 +265,11 @@ bool TryParseIpcKind(std::string_view text, IpcKind& kind)
     if (text == "visual_project_lifecycle")
     {
         kind = IpcKind::VisualProjectLifecycle;
+        return true;
+    }
+    if (text == "rename_session")
+    {
+        kind = IpcKind::RenameSession;
         return true;
     }
     return false;
@@ -572,6 +579,51 @@ common::Result<domain::TaskId> DecodeTaskIdPayload(std::string_view json)
             ErrorCode::InvalidArgument, "task id is malformed"));
     }
     return common::Result<domain::TaskId>::Ok(domain::TaskId(*task_id));
+}
+
+common::Result<std::string> EncodeRenameSessionPayload(
+    const RenameSessionRequest& request)
+{
+    common::Uuid session_uuid;
+    if (!common::Uuid::TryParse(request.session_id, session_uuid))
+    {
+        return common::Result<std::string>::Err(MakeError(
+            ErrorCode::InvalidArgument, "session id is malformed"));
+    }
+    if (request.title.empty() || request.title.size() > 120)
+    {
+        return common::Result<std::string>::Err(MakeError(
+            ErrorCode::InvalidArgument,
+            "session title must be 1..120 UTF-8 bytes"));
+    }
+    return common::Result<std::string>::Ok(
+        PayloadOf(JsonValue::Object{
+            {"session_id", JsonValue(request.session_id)},
+            {"title", JsonValue(request.title)},
+        }));
+}
+
+common::Result<RenameSessionRequest> DecodeRenameSessionPayload(
+    std::string_view json)
+{
+    JsonValue value;
+    common::Error error;
+    if (!PayloadObject(json, value, error))
+    {
+        return common::Result<RenameSessionRequest>::Err(std::move(error));
+    }
+    const std::optional<common::Uuid> session_id = ReadUuid(value, "session_id");
+    const std::string title = value.StringOr("title", "");
+    if (!session_id.has_value() || title.empty() || title.size() > 120)
+    {
+        return common::Result<RenameSessionRequest>::Err(MakeError(
+            ErrorCode::InvalidArgument,
+            "rename session payload is malformed"));
+    }
+    RenameSessionRequest request;
+    request.session_id = session_id->ToString();
+    request.title = title;
+    return common::Result<RenameSessionRequest>::Ok(std::move(request));
 }
 
 std::string EncodePollPayload(std::size_t max_events)

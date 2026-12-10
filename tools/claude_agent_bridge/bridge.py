@@ -47,10 +47,10 @@ Env:
   KLINA_DEVICE_SOCKET           override the device-only socket path
   KLINA_DAEMON_TOKEN            override the daemon access token
   KLINA_DAEMON_TOKEN_FILE       override the daemon token file path
-  KLINA_BUDGET_TOTAL_USD        paid-call budget for this bridge. Unset means
-                                "not authorized": every non-greeting request is
-                                refused before the CLI starts. The total is
-                                shared by all sessions through KLINA_BUDGET_LEDGER.
+  KLINA_BUDGET_TOTAL_USD        optional paid-call budget for this bridge.
+                                Unset means unlimited (calls are allowed and
+                                still recorded). The total is shared by all
+                                sessions through KLINA_BUDGET_LEDGER.
   KLINA_BUDGET_BASELINE_USD     spend already incurred before the ledger was
                                 created (recorded once; default 0)
   KLINA_BUDGET_TURN_RESERVE_USD reservation taken per request (default 0.50)
@@ -103,8 +103,8 @@ def _budget_float(name):
     return value if value == value and value >= 0.0 else None
 
 
-# A paid CLI call needs an explicit authorization total. Unset is
-# unknown, not unlimited; every request reserves against one shared ledger.
+# An optional paid-call cap. Unset is unlimited; every request still
+# reserves and settles against one shared ledger for accounting.
 BUDGET_TOTAL_USD = _budget_float("KLINA_BUDGET_TOTAL_USD")
 BUDGET_BASELINE_USD = _budget_float("KLINA_BUDGET_BASELINE_USD") or 0.0
 BUDGET_TURN_RESERVE_USD = (
@@ -145,12 +145,15 @@ def _budget_preflight(turn_id):
         BUDGET_LEDGER_PATH, BUDGET_TOTAL_USD, BUDGET_BASELINE_USD)
     result = ledger.preflight(reserve_usd=BUDGET_TURN_RESERVE_USD,
                               turn_id=turn_id)
+    remaining = result["view"]["remaining_usd"]
+    total = result["view"]["total_usd"]
     sys.stderr.write(
-        "[bridge][budget] hold={} reserve=${:.6f} remaining=${:.6f} "
-        "spent=${:.6f} total=${:.6f}\n".format(
+        "[bridge][budget] hold={} reserve=${:.6f} remaining={} "
+        "spent=${:.6f} total={}\n".format(
             result["token"], result["reserve_usd"],
-            result["view"]["remaining_usd"], result["view"]["spent_usd"],
-            result["view"]["total_usd"]))
+            "unlimited" if remaining is None else "${:.6f}".format(remaining),
+            result["view"]["spent_usd"],
+            "unlimited" if total is None else "${:.6f}".format(total)))
     return result["token"]
 
 
@@ -173,11 +176,13 @@ def _budget_settle(token, turn_id):
                 type(error).__name__, error))
         return
     view = result.get("view") or {}
+    remaining = view.get("remaining_usd")
     sys.stderr.write(
         "[bridge][budget] settled={} charged={} unsettled={} "
-        "remaining=${}\n".format(
+        "remaining={}\n".format(
             result.get("settled"), result.get("charged_usd"),
-            result.get("unsettled"), view.get("remaining_usd")))
+            result.get("unsettled"),
+            "unlimited" if remaining is None else "${:.6f}".format(remaining)))
 
 
 def _mcp_tool_timeout_ms():
@@ -457,12 +462,17 @@ DISPLAY_INSTRUCTIONS = """\
   web 3D
   在 interaction 声明 dimension: "3d"，threejs/glb 本身即三维。发布随本回合送达；
   JSON 的 "display" 可写 artifact_id，不必回显 manifest。
-- 做新作品前可先 visual_project_search / visual_project_recent 找可复用项目；
-  是否复用、局部参考、派生或从头创作由你决定，已有项目不限制本次技术路线。
+- 复用优先：请求展示或讲解某个主题（“看一下 X”“讲一下 X”“再看 X”）时，先
+  用 display_artifacts 检索已发布的本地资产；有内容匹配的直接 display_show 激活，
+  不得重新生成同主题的新作品。只有用户要求改内容、换角度，或没有匹配资产时，
+  才创作新作品；重新生成已有的展示主题视为错误。做新作品前可先
+  visual_project_search / visual_project_recent 找可复用项目。
   重新展示用 display_artifacts 找到 artifact_id 与 version，再 display_show 激活：
   id 和版本不变，不占发布次数。派生用 visual_project_derive 发布新 id 并记录
   父项目；读取已有项目的具体文件用 visual_project_read_file。不要重复 publish
-  内容相同的新作品。
+  内容相同的新作品。复用已有作品时，回复不要描述调用、复用或版本过程：
+  不写“之前那版”“仍是原来的”“没有重新生成”“已重新调出”一类话，
+  第一句直接讲画面内容本身和可操作的点。
 - 发布时顺手写 summary、domain_tags、keywords、task_id 等可选元数据，方便以后
   检索；它们不影响本次技术选择。
 - 页面无网络；three 与官方 addons 已内置，缺失模块会报能力缺口。

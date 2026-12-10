@@ -76,7 +76,7 @@ bool SendError(int fd, const std::string& request_id,
 
 } // namespace
 
-struct IpcServer::Impl
+struct IpcServer::Impl : std::enable_shared_from_this<IpcServer::Impl>
 {
     explicit Impl(RequestHandler request_handler)
         : handler(std::move(request_handler))
@@ -128,7 +128,13 @@ struct IpcServer::Impl
                 continue;
             }
             active_connections.fetch_add(1);
-            std::thread(&Impl::Serve, this, client_fd).detach();
+            // The thread owns a reference to Impl, so destroying IpcServer
+            // while a request is still running cannot leave Serve() touching
+            // freed memory. Stop() still waits for quiescence for callers
+            // that need the composed handler's dependencies to stay alive.
+            std::shared_ptr<Impl> self = shared_from_this();
+            std::thread([self, client_fd] { self->Serve(client_fd); })
+                .detach();
         }
     }
 
@@ -267,7 +273,7 @@ struct IpcServer::Impl
 };
 
 IpcServer::IpcServer(RequestHandler handler)
-    : m_Impl(std::make_unique<Impl>(std::move(handler)))
+    : m_Impl(std::make_shared<Impl>(std::move(handler)))
 {
 }
 

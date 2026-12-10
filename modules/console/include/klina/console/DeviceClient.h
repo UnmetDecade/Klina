@@ -54,6 +54,11 @@ public:
     // while a long agent turn is running.
     common::Result<std::string> MemoryCommand(const std::string& payload_json);
 
+    // Renames one conversation session through the daemon's device socket so
+    // the write stays reachable while a long turn runs on the main socket.
+    common::Result<std::string> RenameSession(const std::string& session_id,
+                                              const std::string& title);
+
     // Submits one natural-language turn and waits for the terminal snapshot.
     // SubmitTurn is never retried: repeating it could schedule a second write.
     common::Result<AssistantTurnResult> Turn(const std::string& utterance);

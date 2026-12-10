@@ -55,6 +55,8 @@ const char* ErrorCodeName(ErrorCode code)
         return "WriteGateClosed";
     case ErrorCode::ProtocolVersionMismatch:
         return "ProtocolVersionMismatch";
+    case ErrorCode::Cancelled:
+        return "Cancelled";
     }
     return "Unknown";
 }

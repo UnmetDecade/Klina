@@ -2,10 +2,15 @@
 
 #include "klina/artifacts/Sha256.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <system_error>
 
 namespace klina::artifacts
@@ -216,29 +221,76 @@ bool ArtifactStore::ReadFile(const ResolvedArtifact& resolved,
         error = "display asset is not listed in the manifest: " + relative;
         return false;
     }
-    std::ifstream input(found->second, std::ios::binary);
-    if (!input)
+    const ArtifactFile* manifest_file = nullptr;
+    for (const ArtifactFile& file : resolved.artifact.files)
     {
-        error = "cannot open display asset: " + relative;
+        if (file.path == relative)
+        {
+            manifest_file = &file;
+            break;
+        }
+    }
+    if (manifest_file == nullptr)
+    {
+        error = "display asset is not described by the manifest: " + relative;
         return false;
     }
-    input.seekg(0, std::ios::end);
-    const std::streamoff size = input.tellg();
-    if (size < 0 || static_cast<std::uint64_t>(size) > m_Limits.max_file_bytes)
+    if (manifest_file->bytes > m_Limits.max_file_bytes)
     {
         error = "display asset is over the file budget";
         return false;
     }
-    input.seekg(0, std::ios::beg);
-    bytes.assign(static_cast<std::size_t>(size), '\0');
-    if (size > 0)
+    // Open once, then verify and return the bytes read from that same
+    // descriptor. Resolve's earlier hash check cannot cover a file swapped in
+    // between the check and this read.
+    const int fd = ::open(found->second.c_str(),
+                          O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
     {
-        input.read(bytes.data(), size);
-        if (!input)
+        error = "cannot open display asset: " + relative;
+        return false;
+    }
+    struct stat info
+    {
+    };
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+        || static_cast<std::uint64_t>(info.st_size) != manifest_file->bytes)
+    {
+        ::close(fd);
+        error = "display asset size does not match the manifest: " + relative;
+        return false;
+    }
+    bytes.assign(static_cast<std::size_t>(manifest_file->bytes), '\0');
+    std::size_t offset = 0;
+    while (offset < bytes.size())
+    {
+        const ssize_t received =
+            ::read(fd, bytes.data() + offset, bytes.size() - offset);
+        if (received < 0 && errno == EINTR)
         {
+            continue;
+        }
+        if (received <= 0)
+        {
+            ::close(fd);
+            bytes.clear();
             error = "display asset read failed: " + relative;
             return false;
         }
+        offset += static_cast<std::size_t>(received);
+    }
+    if (::close(fd) != 0)
+    {
+        bytes.clear();
+        error = "cannot close display asset: " + relative;
+        return false;
+    }
+    // The digest covers exactly the bytes returned to the caller.
+    if (Lowercase(Sha256Hex(bytes)) != Lowercase(manifest_file->sha256))
+    {
+        bytes.clear();
+        error = "display file hash does not match the manifest: " + relative;
+        return false;
     }
     mime = MimeFor(relative);
     return true;

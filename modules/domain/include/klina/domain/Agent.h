@@ -7,6 +7,7 @@
 #include "klina/common/Result.h"
 #include "klina/domain/AgentTask.h"
 #include "klina/domain/ToolCall.h"
+#include "klina/domain/Usage.h"
 #include "klina/domain/ToolDefinition.h"
 #include "klina/domain/ToolResult.h"
 
@@ -63,6 +64,10 @@ struct AgentPlan
     // its own child process). Drafts carry no sequence: AgentRuntime is the
     // single allocator and appends them through IAgentStore::AppendEvent.
     std::vector<TaskEventDraft> events;
+    // Accumulated model usage for the planning that produced this plan. An
+    // external agent that reports no usage leaves this Unknown rather than
+    // claiming zero.
+    TokenUsage usage;
 };
 
 // An agent turns a goal into an ordered plan. A planner backed by a language

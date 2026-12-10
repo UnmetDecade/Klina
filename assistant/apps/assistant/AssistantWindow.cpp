@@ -16,20 +16,13 @@
 #include <unistd.h>
 #include <utility>
 
-#include "apps/assistant/ExplorationCamera.h"
 #include "apps/assistant/ReplyHonesty.h"
 #include "apps/assistant/perception/MicrophoneVoice.h"
 #include "frontend/display/DisplayTypes.h"
 #include "frontend/display/WebDisplayBackend.h"
 #include "frontend/hologram/detail/AssetRegistry.h"
 #include "frontend/hologram/detail/FixedScene.h"
-#include "frontend/hologram/detail/KhseAdapter.h"
-#include "frontend/hologram/detail/KhseAssetGeometry.h"
-#include "frontend/hologram/detail/KhseAnnotations.h"
 #include "frontend/hologram/detail/TextAtlas.h"
-#include "frontend/khse/KhseDocument.h"
-#include "frontend/khse/KhseRuntime.h"
-#include "frontend/khse/KhseTemplates.h"
 #include "frontend/scene/SceneJson.h"
 #include "frontend/scene/CourtesyGate.h"
 #include "klina/common/Health.h"
@@ -46,6 +39,26 @@ const char* EnvOr(const char* name, const char* fallback)
 {
     const char* value = std::getenv(name);
     return value != nullptr && value[0] != '\0' ? value : fallback;
+}
+
+// The desktop normally opens as a 1280x720 window. Recordings and demos can
+// ask for the whole screen: KLINA_FULLSCREEN=1 plus KLINA_MONITOR_INDEX or
+// KLINA_MONITOR_NAME picks the display, and the HUD lays itself out at the
+// monitor's real size.
+Window CreateMainWindow(const std::string& title)
+{
+    const bool fullscreen =
+        std::string(EnvOr("KLINA_FULLSCREEN", "0")) != "0";
+    const int monitorIndex =
+        std::atoi(EnvOr("KLINA_MONITOR_INDEX", "-1"));
+    const std::string monitorName = EnvOr("KLINA_MONITOR_NAME", "");
+    const int width = std::atoi(EnvOr("KLINA_WINDOW_WIDTH", "1280"));
+    const int height = std::atoi(EnvOr("KLINA_WINDOW_HEIGHT", "720"));
+    // Full-screen software rendering is fill-rate bound; recordings can drop
+    // MSAA when the source is a glowing HUD rather than crisp geometry.
+    const int msaaSamples = std::atoi(EnvOr("KLINA_MSAA", "4"));
+    return Window(width, height, title, true, msaaSamples, true, fullscreen,
+                  monitorIndex, monitorName);
 }
 
 // Stable within a process version of one native scene. The gate only needs an
@@ -67,47 +80,6 @@ float SmoothStep(float edge0, float edge1, float value)
     const float t =
         std::clamp((value - edge0) / (edge1 - edge0), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
-}
-
-// Slab test for a world-space ray against an axis-aligned box. Entry/exit
-// distances are returned; a ray that starts inside reports 0. Used by
-// exploration picking, never by rendering.
-bool RayAabbEntry(const khse::Vec3& origin, const khse::Vec3& direction,
-                  const khse::Vec3& low, const khse::Vec3& high,
-                  float& tEnter, float& tExit)
-{
-    tEnter = 0.0f;
-    tExit = 3.4e38f;
-    const float originAxis[3] = {origin.x, origin.y, origin.z};
-    const float directionAxis[3] = {direction.x, direction.y, direction.z};
-    const float lowAxis[3] = {low.x, low.y, low.z};
-    const float highAxis[3] = {high.x, high.y, high.z};
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        if (std::abs(directionAxis[axis]) < 1.0e-6f)
-        {
-            if (originAxis[axis] < lowAxis[axis]
-                || originAxis[axis] > highAxis[axis])
-            {
-                return false;
-            }
-            continue;
-        }
-        const float inverse = 1.0f / directionAxis[axis];
-        float near = (lowAxis[axis] - originAxis[axis]) * inverse;
-        float far = (highAxis[axis] - originAxis[axis]) * inverse;
-        if (near > far)
-        {
-            std::swap(near, far);
-        }
-        tEnter = std::max(tEnter, near);
-        tExit = std::min(tExit, far);
-        if (tEnter > tExit)
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 double WallNowSeconds()
@@ -153,7 +125,7 @@ AssistantWindow::AssistantWindow(
     std::unique_ptr<client::IAssistantClient> client,
     std::unique_ptr<voice::ISpeechSynthesizer> synthesizer,
     std::unique_ptr<voice::IAudioPlayer> player)
-    : m_Window(1280, 720, title, true, 4)
+    : m_Window(CreateMainWindow(title))
     , m_Renderer(std::make_unique<hologram::HologramRenderer>(
           m_Window.GetWidth(), m_Window.GetHeight()))
     , m_Client(std::move(client))
@@ -209,18 +181,9 @@ AssistantWindow::AssistantWindow(
         EnvOr("KLINA_CAPTURE_AT", "2.0")));
     m_QuitAfterCapture = std::getenv("KLINA_QUIT_AFTER_CAPTURE") != nullptr;
     m_ForcedState = EnvOr("KLINA_FORCE_STATE", "");
-    m_ScenePath = EnvOr("KLINA_SCENE_FILE", "");
-    if (!m_ScenePath.empty())
-    {
-        // Pinned scene: an explicit demo/screenshot override. The file is a
-        // khse.scene document and takes the same Validate -> Compile ->
-        // Prepare path a brain document does. Without it the scene is
-        // resolved per turn from the command and the reply.
-        LOG_INFO("Scene: pinned to " << m_ScenePath);
-    }
     // Display Host: one registry, one artifact store, one live instance. The
-    // registry describes what this build can actually render; the native
-    // backend is always present, the web family only on macOS.
+    // registry describes what this build can actually render; every scene is
+    // a published display bundle hosted by the web family on macOS.
     m_DisplayRegistry = std::make_unique<display::BackendRegistry>();
 #if defined(__APPLE__)
     m_DisplayRegistry->Register(display::MakeWebBackendFactory("threejs"));
@@ -228,7 +191,6 @@ AssistantWindow::AssistantWindow(
     m_DisplayRegistry->Register(display::MakeWebBackendFactory("canvas"));
     m_DisplayRegistry->Register(display::MakeWebBackendFactory("glb"));
 #endif
-    m_DisplayRegistry->Register(display::MakeNativeOpenGlBackendFactory());
     const display::DisplayLimits display_limits;
     m_DisplayStore = std::make_unique<display::ArtifactStore>(
         display::DefaultDisplayRoot(), display_limits);
@@ -266,9 +228,6 @@ AssistantWindow::AssistantWindow(
                  << 1.0f / m_CaptureInterval << " fps");
     }
     m_AutoDemo = std::getenv("KLINA_AUTODEMO") != nullptr;
-    m_ForceExplore = std::getenv("KLINA_FORCE_EXPLORE") != nullptr;
-    m_ExploreAutopilot =
-        std::getenv("KLINA_EXPLORE_AUTOPILOT") != nullptr;
     m_MicAutoArm = std::getenv("KLINA_MIC_ARM_TEST") != nullptr;
     m_AutoExitAfter = static_cast<float>(
         std::atof(EnvOr("KLINA_EXIT_AFTER", "0")));
@@ -376,183 +335,21 @@ AssistantWindow::~AssistantWindow()
     }
 }
 
-// Everything one true-3D turn owns. Kept in the .cpp so the window header
-// does not pull in the KHSE runtime and the text atlas.
-struct AssistantWindow::KhseTurnState
+// The home-device constellation is the only locally drawn scene. Every other
+// visual is a published display bundle rendered by its own backend, so this
+// resolver only reads the turn's tool audit for a device command.
+bool AssistantWindow::BuildSceneTurn(const std::string& command,
+                                     const std::string& reply,
+                                     const std::string& payloadJson)
 {
-    klina::khse::Document document;
-    klina::khse::CompiledScene scene;
-    hologram::detail::KhsePreparedScene prepared;
-    hologram::detail::KhseAnnotationFrame annotations;
-    // Stateful label layout: stable boxes, smooth scene-time transitions and
-    // priority-based suppression across frames (see KhseAnnotations.h).
-    hologram::detail::KhseAnnotationManager annotationManager;
-    hologram::detail::TextAtlasMetrics metrics;
-    // Font pack the metrics were loaded from; reloaded if the appearance
-    // changes mid-turn.
-    std::string metricsFont;
-    float duration = 0.0f;
-    // Wall clock at which the document first reached the stage, so the 12 s
-    // takeoff starts when the user can see it (the reply and TTS start can
-    // take several seconds). Negative until then.
-    double startTime = -1.0;
-    // Warn once per turn instead of once per frame.
-    bool warnedSubmit = false;
-    bool warnedAnnotations = false;
-    // World-space volumes for exploration: camera collision (AABB per visible
-    // part) and ray picking (same boxes, with the part's display name). Built
-    // once when exploration begins; parts that animate during exploration move
-    // a few pixels, which a coarse camera volume does not need to track.
-    struct ExplorationVolume
-    {
-        klina::khse::Vec3 low;
-        klina::khse::Vec3 high;
-        std::string name;
-    };
-    std::vector<ExplorationVolume> volumes;
-};
-
-bool AssistantWindow::BuildKhseTurn(const std::string& command,
-                                    const std::string& reply,
-                                    const std::string& payloadJson)
-{
-    klina::khse::Document document;
-    std::string origin;
-
-    // Fixed scenes first. A home-device command and a weather question always
-    // render their own scene, so a brain-authored document cannot change the
-    // subject and cannot invent device or weather state: both scenes read
-    // only the turn's tool audit. These scenes predate the KHSE document
-    // protocol; they draw through the renderer's own channel.
-    {
-        auto fixed = std::make_unique<hologram::detail::FixedSceneSpec>();
-        ReadFixedSceneInput(command, reply, payloadJson, *fixed);
-        if (fixed->kind != hologram::detail::FixedSceneSpec::Kind::None)
-        {
-            m_HasKhse = false;
-            m_Khse.reset();
-            m_FixedScene = std::move(fixed);
-            m_HasFixed = true;
-            return true;
-        }
-    }
-
-    // A KHSE document authored by the brain is the only source of a scene for
-    // an answer turn. The desktop no longer invents a template scene when the
-    // brain declined to draw: the spec makes visuals optional, and a locally
-    // synthesised template for every reply is exactly the template-dominated
-    // behaviour this protocol removes. A malformed or rejected document draws
-    // nothing; the reply still arrives.
-    bool haveDocument = false;
-    if (!payloadJson.empty() && payloadJson != "{}")
-    {
-        scene::json::ParseLimits limits;
-        limits.maxBytes = klina::khse::kMaxPresentationPayloadBytes;
-        limits.maxDepth = 32;
-        limits.maxArrayElements = 4096;
-        limits.maxObjectMembers = 4096;
-        scene::json::Value payload;
-        std::string parseError;
-        if (!scene::json::Parse(payloadJson, limits, payload, parseError))
-        {
-            LOG_WARN("KHSE: brain payload unreadable: " << parseError);
-        }
-        else
-        {
-            const scene::json::Value* presentation =
-                scene::json::Find(payload, "presentation");
-            std::string schema;
-            if (presentation != nullptr
-                && presentation->type == scene::json::Value::Type::Object
-                && scene::json::ReadString(*presentation, "schema", schema)
-                && schema == "khse.scene")
-            {
-                std::string text;
-                scene::json::Serialize(*presentation, text);
-                const klina::khse::ValidationResult validation =
-                    klina::khse::Validate(text, &document);
-                if (validation.ok)
-                {
-                    haveDocument = true;
-                    origin = "brain document " + document.scene.id;
-                }
-                else
-                {
-                    LOG_WARN("KHSE: brain document rejected ("
-                             << validation.diagnostics.size()
-                             << " diagnostics, first "
-                             << (validation.diagnostics.empty()
-                                     ? std::string()
-                                     : klina::khse::CodeName(
-                                           validation.diagnostics[0].code))
-                             << "); drawing no scene");
-                }
-            }
-        }
-    }
-
-    if (!haveDocument)
+    auto fixed = std::make_unique<hologram::detail::FixedSceneSpec>();
+    ReadFixedSceneInput(command, reply, payloadJson, *fixed);
+    if (fixed->kind == hologram::detail::FixedSceneSpec::Kind::None)
     {
         return false;
     }
-
-    return InstallKhseDocument(std::move(document), origin);
-}
-
-// The one installation path every KHSE document takes: the brain payload and
-// the pinned demo file both compile and prepare here, so no caller can bypass
-// Validate -> Compile -> Prepare.
-bool AssistantWindow::InstallKhseDocument(klina::khse::Document document,
-                                          const std::string& origin)
-{
-    klina::khse::GeometryRegistry registry;
-    std::string assetError;
-    if (!hologram::detail::BuildKhseGeometryRegistry(document, registry,
-                                                     assetError))
-    {
-        LOG_WARN("KHSE: " << origin << " asset refused: " << assetError);
-        return false;
-    }
-    const klina::khse::CompileResult compiled = klina::khse::Compile(
-        document, registry);
-    if (!compiled.ok)
-    {
-        LOG_WARN("KHSE: " << origin << " failed compile: "
-                 << compiled.error.code << " " << compiled.error.message);
-        return false;
-    }
-
-    auto state = std::make_unique<KhseTurnState>();
-    state->document = std::move(document);
-    state->scene = compiled.scene;
-    std::string prepareError;
-    if (!hologram::detail::PrepareKhseScene(state->scene, state->prepared,
-                                            &prepareError))
-    {
-        LOG_WARN("KHSE: " << origin
-                 << " failed prepare: " << prepareError);
-        return false;
-    }
-    state->duration = state->scene.duration;
-    state->metricsFont = m_AppliedFont;
-    if (!state->scene.annotations.empty())
-    {
-        std::string metricsError;
-        if (!hologram::detail::LoadTextAtlasMetricsForPack(
-                hologram::detail::AssetRegistry::DefaultRoot(), m_AppliedFont,
-                state->metrics, metricsError))
-        {
-            LOG_WARN("KHSE: text metrics unavailable: " << metricsError);
-        }
-    }
-
-    LOG_INFO("KHSE: " << origin << " ("
-             << state->scene.parts.size() << " parts, " << state->duration
-             << " s) for this turn");
-    m_Khse = std::move(state);
-    m_HasKhse = true;
-    m_HasFixed = false;
-    m_FixedScene.reset();
+    m_FixedScene = std::move(fixed);
+    m_HasFixed = true;
     return true;
 }
 
@@ -590,53 +387,6 @@ void AssistantWindow::FeedSimulatedVoice(double now)
 
 void AssistantWindow::OnKey(int key, int action)
 {
-    // Exploration owns the movement keys, including their release edges: a
-    // lost key-up is the classic stuck-camera bug, so press and release are
-    // both consumed here rather than falling through to the turn shortcuts.
-    if (m_Session->Exploring()
-        && (action == GLFW_PRESS || action == GLFW_RELEASE))
-    {
-        const bool down = action == GLFW_PRESS;
-        bool movement = true;
-        switch (key)
-        {
-        case GLFW_KEY_W:
-            m_ExploreKeys.forward = down;
-            break;
-        case GLFW_KEY_S:
-            m_ExploreKeys.back = down;
-            break;
-        case GLFW_KEY_A:
-            m_ExploreKeys.left = down;
-            break;
-        case GLFW_KEY_D:
-            m_ExploreKeys.right = down;
-            break;
-        case GLFW_KEY_SPACE:
-            m_ExploreKeys.up = down;
-            break;
-        case GLFW_KEY_LEFT_CONTROL:
-        case GLFW_KEY_RIGHT_CONTROL:
-            m_ExploreKeys.down = down;
-            break;
-        case GLFW_KEY_LEFT_SHIFT:
-        case GLFW_KEY_RIGHT_SHIFT:
-            m_ExploreKeys.sprint = down;
-            break;
-        default:
-            movement = false;
-            break;
-        }
-        if (movement)
-        {
-            if (down)
-            {
-                m_Session->NoteExplorationActivity();
-            }
-            return;
-        }
-    }
-
     if (action != GLFW_PRESS)
     {
         return;
@@ -645,15 +395,6 @@ void AssistantWindow::OnKey(int key, int action)
     switch (key)
     {
     case GLFW_KEY_ESCAPE:
-        if (m_Session->Exploring())
-        {
-            // Esc always releases the pointer and stays in exploration; a
-            // click on the frame recaptures. It never toggles capture back on,
-            // because "Esc releases" is the documented escape hatch and must
-            // be predictable even when the pointer was already released.
-            CapturePointer(false);
-            break;
-        }
         if (m_Session->Presentation().phase
                 == AssistantPresentationState::Phase::Thinking
             || m_Session->Presentation().phase
@@ -669,8 +410,6 @@ void AssistantWindow::OnKey(int key, int action)
         m_Window.SetShouldClose();
         break;
     case GLFW_KEY_SPACE:
-        // Space is vertical movement while exploring, handled above; outside
-        // exploration it keeps its wake-word role.
         m_Session->Wake();
         if (m_Microphone
             && m_Session->Presentation().phase
@@ -693,104 +432,20 @@ void AssistantWindow::OnKey(int key, int action)
 
 void AssistantWindow::OnCursorPos(double xPos, double yPos)
 {
-    const double dx = xPos - m_LastCursorX;
-    const double dy = yPos - m_LastCursorY;
     m_LastCursorX = xPos;
     m_LastCursorY = yPos;
-    if (!m_HasCursorSample)
-    {
-        // First sample after start or after a capture change: a jump to the
-        // real position must not rotate the camera.
-        m_HasCursorSample = true;
-        return;
-    }
-    if (!m_Session->Exploring() || !m_PointerCaptured || !m_Explore)
-    {
-        return;
-    }
-    m_Explore->Look(static_cast<float>(dx), static_cast<float>(dy));
-    // Noise floor: sensor chatter below a couple of pixels does not count as
-    // user activity, so a resting mouse cannot keep the scene alive.
-    m_CursorNoise += static_cast<float>(std::abs(dx) + std::abs(dy));
-    if (m_CursorNoise >= 2.0f)
-    {
-        m_CursorNoise = 0.0f;
-        m_Session->NoteExplorationActivity();
-    }
 }
 
-void AssistantWindow::OnScroll(double yOffset)
+void AssistantWindow::OnScroll(double /*yOffset*/)
 {
-    if (!m_Session->Exploring() || !m_Explore
-        || std::abs(yOffset) < 1.0e-4)
-    {
-        return;
-    }
-    // Wheel adjusts movement speed (the documented either/or choice). Positive
-    // scroll steps speed up; the factor lives in ExplorationCamera.
-    m_Explore->AdjustSpeed(static_cast<float>(yOffset));
-    m_Session->NoteExplorationActivity();
 }
 
-void AssistantWindow::OnMouseButton(int button, int action)
+void AssistantWindow::OnMouseButton(int /*button*/, int /*action*/)
 {
-    if (button != GLFW_MOUSE_BUTTON_LEFT || action != GLFW_PRESS
-        || !m_Session->Exploring())
-    {
-        return;
-    }
-    if (!m_PointerCaptured)
-    {
-        // Pointer capture only ever follows a deliberate user action.
-        CapturePointer(true);
-        m_Session->NoteExplorationActivity();
-        return;
-    }
-    // Click selects whatever the crosshair is on; clicking it again clears.
-    const std::string picked = PickExplorationTarget();
-    m_SelectedName = picked == m_SelectedName ? std::string() : picked;
-    m_Session->NoteExplorationActivity();
 }
 
-void AssistantWindow::OnFocusChanged(bool focused)
+void AssistantWindow::OnFocusChanged(bool /*focused*/)
 {
-    if (focused)
-    {
-        // Never recapture the pointer on refocus: the user came back from
-        // another app and must still own their cursor.
-        return;
-    }
-    CapturePointer(false);
-    ClearExplorationInput();
-    // The inactivity clock keeps running while unfocused (documented default);
-    // on refocus the session Update sees the expired deadline and stands down.
-}
-
-void AssistantWindow::CapturePointer(bool captured)
-{
-    if (m_PointerCaptured == captured)
-    {
-        return;
-    }
-    m_PointerCaptured = captured;
-    m_Window.SetCursorCaptured(captured);
-    m_Window.SetRawMouseMotion(captured);
-    m_HasCursorSample = false;
-    m_CursorNoise = 0.0f;
-    if (!captured)
-    {
-        ClearExplorationInput();
-    }
-}
-
-void AssistantWindow::ClearExplorationInput()
-{
-    m_ExploreKeys = ExplorationKeys{};
-    if (m_Explore)
-    {
-        m_Explore->SetMove(0.0f, 0.0f, 0.0f);
-        m_Explore->SetSprint(false);
-    }
 }
 
 void AssistantWindow::SetAppearanceProvider(AppearanceProvider provider)
@@ -843,26 +498,15 @@ void AssistantWindow::PollAppearance(double now)
                  << " pillar=" << effects.verticalPillar
                  << " rays=" << effects.energyRays);
     }
-
-    // Post-answer experience. Applying it here (the config seam) means a
-    // console switch reaches the running session through the existing
-    // assistant.json poll; there is no second IPC path. Turning exploration
-    // off while the user is exploring exits immediately; turning it on only
-    // affects the next answer.
-    const ExperienceSettings& experience = appearance.experience;
-    if (experience.exploration != m_Experience.exploration
-        || experience.inactivityTimeoutSeconds
-            != m_Experience.inactivityTimeoutSeconds)
+    if (appearance.subtitles != m_Subtitles)
     {
-        m_Session->SetExploration(experience.exploration,
-                                  static_cast<float>(
-                                      experience.inactivityTimeoutSeconds));
-        LOG_INFO("Experience: post-answer mode "
-                 << (experience.exploration ? "exploration" : "standard")
-                 << " (revision " << experience.revision << ", timeout "
-                 << experience.inactivityTimeoutSeconds << " s)");
+        m_Subtitles = appearance.subtitles;
+        LOG_INFO("Appearance: subtitles " << (m_Subtitles ? "on" : "off"));
     }
-    m_Experience = experience;
+
+    // Post-answer free exploration belonged to the native scene renderer and
+    // is retired with it; the session stays in its standard standby mode.
+    m_Session->SetExploration(false, 300.0f);
 }
 
 void AssistantWindow::PollRuntimeHealth(double now)
@@ -1106,59 +750,6 @@ void AssistantWindow::PollRuntimeHealth(double now)
     write(tts);
 }
 
-// Pinned scene file (KLINA_SCENE_FILE), reloaded when it changes. This path
-// only exists for demos and fixed screenshots; the ordinary desktop resolves
-// one scene per turn in UpdateTurnScene.
-void AssistantWindow::PollScene(double now)
-{
-    if (m_ScenePath.empty() || now < m_NextScenePoll)
-    {
-        return;
-    }
-    m_NextScenePoll = now + 0.5;
-
-    std::error_code error;
-    const std::filesystem::file_time_type stamp =
-        std::filesystem::last_write_time(m_ScenePath, error);
-    if (error)
-    {
-        // Not written yet: the intent layer is still working on the answer.
-        return;
-    }
-    if (m_HasScene && stamp == m_SceneWriteTime)
-    {
-        return;
-    }
-
-    std::ifstream file(m_ScenePath, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(file)),
-                     std::istreambuf_iterator<char>());
-    if (text.empty())
-    {
-        LOG_WARN("Scene: " << m_ScenePath << " is empty");
-        return;
-    }
-    klina::khse::Document document;
-    const klina::khse::ValidationResult validation =
-        klina::khse::Validate(text, &document);
-    if (!validation.ok)
-    {
-        LOG_WARN("Scene: " << m_ScenePath << " is not a khse.scene document ("
-                 << validation.diagnostics.size() << " diagnostics)");
-        return;
-    }
-
-    m_HasKhse = false;
-    m_Khse.reset();
-    if (!InstallKhseDocument(std::move(document), "file " + m_ScenePath))
-    {
-        return;
-    }
-    m_SceneWriteTime = stamp;
-    m_SceneStart = now;
-    m_HasScene = true;
-}
-
 display::DisplaySize AssistantWindow::CurrentDisplaySize() const
 {
     int width = m_Window.GetWidth();
@@ -1394,9 +985,6 @@ void AssistantWindow::WriteVisualRuntimeContext(bool shutting_down)
                           web_runtime ? "on_demand" : "unknown");
     add_capability_string("dom_diagnostics",
                           web_runtime ? "on_demand" : "unknown");
-    Value khse_preview;
-    khse_preview.type = Value::Type::Null;
-    capabilities.members.emplace_back("khse_preview", std::move(khse_preview));
     root.members.emplace_back("capabilities", std::move(capabilities));
 
     if (has_display && !shutting_down)
@@ -1774,18 +1362,13 @@ void AssistantWindow::PollDisplayManifest(double now)
              << parsed.artifact.backend << " (" << id << ")");
 }
 
-// The display route is independent of the KHSE route: a payload with a valid
-// `display` manifest is shown by its own backend even when no KHSE document
-// was installed, and a KHSE-only turn leaves the stage to the renderer.
+// The display route is independent of the native scene route: a payload with
+// a valid `display` manifest is shown by its own backend even when no home
+// device scene was installed, and a home-device turn leaves the stage to the
+// native renderer.
 void AssistantWindow::UpdateTurnDisplay()
 {
     if (m_DisplayHost == nullptr || !m_DisplayManifestPath.empty())
-    {
-        return;
-    }
-    // While exploring the user is looking at a native scene; a web page that
-    // was dismissed or replaced must not pop back over it.
-    if (m_Session->Exploring())
     {
         return;
     }
@@ -2669,23 +2252,9 @@ void AssistantWindow::DrainDisplayLifecycleEvents()
 // question never inherits the previous answer's visuals.
 void AssistantWindow::UpdateTurnScene()
 {
-    if (!m_ScenePath.empty())
-    {
-        return;
-    }
     // A published display owns the stage while it is up: its backend renders
-    // the subject in its native format and no KHSE document is built
-    // underneath it.
+    // the subject in its native format.
     if (!m_DisplayInstance.empty())
-    {
-        return;
-    }
-
-    // Exploration owns the scene after the turn has ended: the document must
-    // stay installed for as long as the user is looking at it. The session
-    // exits the phase first (timeout, voice, console switch), and only then
-    // does the normal teardown below run.
-    if (m_Session->Exploring())
     {
         return;
     }
@@ -2724,8 +2293,6 @@ void AssistantWindow::UpdateTurnScene()
     if (state.lastSpeech.empty() || failed)
     {
         m_HasScene = false;
-        m_HasKhse = false;
-        m_Khse.reset();
         m_HasFixed = false;
         m_FixedScene.reset();
         m_SceneKey.clear();
@@ -2738,8 +2305,6 @@ void AssistantWindow::UpdateTurnScene()
         if (!m_HasScene || m_OrbDock <= 0.03f)
         {
             m_HasScene = false;
-            m_HasKhse = false;
-            m_Khse.reset();
             m_HasFixed = false;
             m_FixedScene.reset();
             m_SceneKey.clear();
@@ -2760,7 +2325,6 @@ void AssistantWindow::UpdateTurnScene()
     if (scene::IsCourtesyExchange(state.lastCommand, state.lastSpeech))
     {
         m_HasScene = false;
-        m_HasKhse = false;
         m_HasFixed = false;
         m_FixedScene.reset();
         return;
@@ -2770,11 +2334,10 @@ void AssistantWindow::UpdateTurnScene()
         return;
     }
 
-    // Device and weather scenes read only the turn's tool audit and own the
-    // turn. Everything else is drawn solely from the brain-authored KHSE
-    // document; there is no local template route and no fallback stage.
-    if (BuildKhseTurn(state.lastCommand, state.lastSpeech,
-                      state.lastPayloadJson))
+    // The home-device constellation reads only the turn's tool audit and owns
+    // the turn. Every other visual arrives as a published display bundle.
+    if (BuildSceneTurn(state.lastCommand, state.lastSpeech,
+                       state.lastPayloadJson))
     {
         m_SceneKey = std::move(key);
         m_SceneStart = m_Window.GetTime();
@@ -2784,25 +2347,18 @@ void AssistantWindow::UpdateTurnScene()
         // the surface has been presented.
         if (m_Session != nullptr && !state.activeTurn.IsNil())
         {
-            const std::string artifact =
-                m_HasKhse ? std::string("khse") : std::string("home-devices");
             m_Session->NoteVisualGateCandidate(
-                artifact, VisualSceneVersion(m_SceneKey),
-                state.activeTurn.Value().ToString(),
-                m_HasKhse ? "native_khse" : "native_fixed");
+                "home-devices", VisualSceneVersion(m_SceneKey),
+                state.activeTurn.Value().ToString(), "native_fixed");
         }
         return;
     }
-    m_HasKhse = false;
-    m_Khse.reset();
     m_HasFixed = false;
     m_FixedScene.reset();
 
-    // KHSE is the only scene protocol. If neither a fixed device/weather scene
-    // nor a valid brain document exists, the stage stays empty and the turn is
-    // a logged, explicit outcome - never a locally invented template or a 2D
-    // card.
-    LOG_WARN("Scene: no KHSE document could be installed for this turn ("
+    // No local scene for this turn: the stage stays empty unless a display
+    // bundle is published for it.
+    LOG_WARN("Scene: no home-device scene for this turn ("
              << state.lastCommand.size() << " byte command, "
              << state.lastSpeech.size() << " byte reply); leaving the stage "
              << "empty");
@@ -2811,9 +2367,9 @@ void AssistantWindow::UpdateTurnScene()
         const VisualGateStatus& gate = m_Session->VisualGate();
         if (gate.required && gate.Waiting() && gate.artifactId.empty())
         {
-            // The reply claimed a visual (a khse.scene or a home-device
-            // command) but nothing can be installed. The old version stays;
-            // the answer proceeds with a deterministic note.
+            // The reply claimed a visual (a home-device command) but nothing
+            // can be installed. The old version stays; the answer proceeds
+            // with a deterministic note.
             m_Session->NoteVisualGateFailed(
                 "build", "no visual scene could be installed");
         }
@@ -2821,365 +2377,6 @@ void AssistantWindow::UpdateTurnScene()
     m_HasScene = false;
     m_SceneKey = std::move(key);
     m_SceneStart = m_Window.GetTime();
-}
-
-bool AssistantWindow::BeginExplorationCamera()
-{
-    if (!m_HasKhse || m_Khse == nullptr || !m_Khse->prepared.ok)
-    {
-        return false;
-    }
-    KhseTurnState& turn = *m_Khse;
-    const int width = std::max(1, m_Window.GetWidth());
-    const int height = std::max(1, m_Window.GetHeight());
-    const float aspect =
-        static_cast<float>(width) / static_cast<float>(height);
-
-    // Sample the scene where it is standing when the answer ends: one-shot
-    // performances hold their final pose, loops keep their cycle clock but the
-    // snapshot only needs to be close enough to place the camera and volumes.
-    float time = 0.0f;
-    if (turn.startTime >= 0.0)
-    {
-        time = std::max(0.0f,
-                        static_cast<float>(m_Window.GetTime() - turn.startTime));
-    }
-    const float duration = turn.document.scene.duration;
-    if (duration > 1.0e-3f)
-    {
-        time = std::min(time, duration - 1.0e-3f);
-    }
-
-    khse::Pose pose;
-    khse::CompileError error;
-    if (!khse::EvaluatePose(turn.document, time, pose, &error))
-    {
-        LOG_WARN("Explore: pose unavailable: " << error.code << ": "
-                 << error.message);
-        return false;
-    }
-    khse::CameraState director;
-    if (!khse::EvaluateCamera(turn.document, time, aspect, director, &error))
-    {
-        LOG_WARN("Explore: camera unavailable: " << error.code << ": "
-                 << error.message);
-        return false;
-    }
-    khse::ApplyAutoFraming(turn.document, turn.scene, pose, aspect, director);
-
-    khse::Vec3 center{};
-    float radius = 0.0f;
-    if (!khse::SubjectBounds(turn.document, turn.scene, pose, center, radius)
-        || radius <= 1.0e-3f)
-    {
-        center = khse::Vec3{0.0f, 0.0f, 0.0f};
-        radius = 4.0f;
-    }
-
-    // Collect collision volumes and pick names from the posed parts. Only
-    // parts with real triangles become obstacles: a circle drawn as an orbit
-    // edge has an AABB the size of the whole disc, and blocking that would
-    // fence the camera out of the system it is meant to explore.
-    turn.volumes.clear();
-    std::vector<std::string> annotationText(turn.document.objects.size());
-    for (const khse::Annotation& annotation : turn.document.annotations)
-    {
-        if (annotation.anchor.object.empty() || annotation.text.empty())
-        {
-            continue;
-        }
-        for (std::size_t index = 0; index < turn.document.objects.size();
-             ++index)
-        {
-            if (turn.document.objects[index].id == annotation.anchor.object)
-            {
-                if (annotationText[index].empty())
-                {
-                    annotationText[index] = annotation.text;
-                }
-                break;
-            }
-        }
-    }
-
-    ExplorationWorld world;
-    world.fovDegrees =
-        std::clamp(turn.document.camera.fovDegrees, 20.0f, 90.0f);
-    world.nearPlane = std::max(0.01f, turn.document.camera.nearPlane);
-    world.farPlane = std::max(turn.document.camera.farPlane, radius * 8.0f);
-    // Per-scene bounds scaled to the subject: a solar system gets room for the
-    // outer orbits, an engine only a couple of body lengths.
-    const float extent = std::max(radius * 2.2f, 1.0f);
-    world.boundsMin = khse::Vec3{center.x - extent, center.y - extent,
-                                 center.z - extent};
-    world.boundsMax = khse::Vec3{center.x + extent, center.y + extent,
-                                 center.z + extent};
-    // A camera sphere scaled to the subject, so clearance reads the same on a
-    // 20 m aircraft and a 1 m engine.
-    world.safeRadius = std::clamp(radius * 0.02f, 0.02f, 0.5f);
-
-    for (std::size_t i = 0; i < turn.scene.parts.size(); ++i)
-    {
-        const khse::CompiledPart& part = turn.scene.parts[i];
-        if (i >= turn.prepared.parts.size()
-            || !turn.prepared.parts[i].mesh
-            || part.mesh.indices.empty()
-            || part.objectIndex >= pose.world.size()
-            || part.objectIndex >= pose.visible.size()
-            || pose.visible[part.objectIndex] == 0u)
-        {
-            continue;
-        }
-        const std::vector<Vertex>& vertices =
-            turn.prepared.parts[i].mesh->vertices;
-        if (vertices.empty())
-        {
-            continue;
-        }
-        khse::Vec3 low{3.4e38f, 3.4e38f, 3.4e38f};
-        khse::Vec3 high{-3.4e38f, -3.4e38f, -3.4e38f};
-        const glm::mat4 model =
-            hologram::detail::KhseToGlm(pose.world[part.objectIndex]);
-        for (const Vertex& vertex : vertices)
-        {
-            const glm::vec4 world4 = model * glm::vec4(vertex.position, 1.0f);
-            low.x = std::min(low.x, world4.x);
-            low.y = std::min(low.y, world4.y);
-            low.z = std::min(low.z, world4.z);
-            high.x = std::max(high.x, world4.x);
-            high.y = std::max(high.y, world4.y);
-            high.z = std::max(high.z, world4.z);
-        }
-        const khse::Vec3 size = khse::Sub(high, low);
-        if (khse::Length(size) <= 1.0e-3f)
-        {
-            continue;
-        }
-        KhseTurnState::ExplorationVolume volume;
-        volume.low = low;
-        volume.high = high;
-        const khse::Object& object = turn.document.objects[part.objectIndex];
-        volume.name = annotationText[part.objectIndex].empty()
-            ? object.id
-            : annotationText[part.objectIndex];
-        turn.volumes.push_back(std::move(volume));
-
-        ExplorationCollider collider;
-        collider.center = khse::Scale(khse::Add(low, high), 0.5f);
-        collider.halfExtents = khse::Scale(size, 0.5f);
-        world.colliders.push_back(collider);
-    }
-
-    ExplorationCameraSettings settings;
-    settings.mouseSensitivity =
-        static_cast<float>(std::clamp(m_Experience.mouseSensitivity, 0.02, 1.0));
-    settings.invertY = m_Experience.invertY;
-    settings.collisionEnabled = m_Experience.collisionEnabled;
-    // Movement is scaled with the subject so every scene has a comparable
-    // "cross the body in a few seconds" feel. The reference subject radius is
-    // 4 world units at the configured 3.0 u/s.
-    const float scale = std::clamp(radius / 4.0f, 0.35f, 3.0f);
-    settings.moveSpeed =
-        static_cast<float>(std::clamp(m_Experience.moveSpeed, 0.2, 20.0))
-        * scale;
-    settings.sprintMultiplier = static_cast<float>(
-        std::clamp(m_Experience.sprintMultiplier, 1.0, 6.0));
-    settings.minSpeed = 0.4f * scale;
-    settings.maxSpeed = 18.0f * scale;
-
-    m_Explore = std::make_unique<ExplorationCamera>();
-    if (!m_Explore->Begin(director, world, settings))
-    {
-        m_Explore.reset();
-        return false;
-    }
-    m_ExploringCamera = true;
-    m_SelectedName.clear();
-    m_HoverName.clear();
-    m_HudLabel.clear();
-    m_HudLabelMix = 0.0f;
-    m_HudFade = 0.0f;
-    m_HasCursorSample = false;
-    ClearExplorationInput();
-    LOG_INFO("Explore: entered at (" << director.position.x << ", "
-             << director.position.y << ", " << director.position.z
-             << ") speed " << settings.moveSpeed << " u/s, "
-             << world.colliders.size() << " colliders, timeout "
-             << m_Session->ExplorationTimeoutSeconds() << " s");
-    return true;
-}
-
-void AssistantWindow::EndExplorationCamera()
-{
-    // Order matters for safety: drop capture and keys first so the next frame
-    // cannot move a camera that is about to disappear.
-    CapturePointer(false);
-    ClearExplorationInput();
-    m_Explore.reset();
-    m_ExploringCamera = false;
-    m_HoverName.clear();
-    m_SelectedName.clear();
-    m_HudLabel.clear();
-    m_HudLabelMix = 0.0f;
-    m_HudFade = 0.0f;
-    m_HasCursorSample = false;
-    LOG_INFO("Explore: left exploration");
-}
-
-void AssistantWindow::UpdateExploration(float dt)
-{
-    // The session decides whether an answer may be explored; the shell only
-    // reports the physical fact of a compiled scene being on stage.
-    m_Session->SetSceneAvailable(m_HasKhse && m_Khse != nullptr
-                                 && m_Khse->prepared.ok);
-    // Capture run only: a pinned scene is the answer, so enter Exploring as
-    // soon as it is installed. No audio plays, so EndOfSpeech never fires.
-    if (m_ForceExplore && !m_ForceExploreEntered && !m_Session->Exploring())
-    {
-        m_Session->SetExploration(true, 300.0f);
-        m_Session->BeginExplorationForDemo();
-        // Remember only a successful entry: the first frames can run before
-        // the pinned scene finishes preparing, and the seam must keep trying
-        // until it has one. After that the real 300 s timeout is observable.
-        m_ForceExploreEntered = m_Session->Exploring();
-    }
-    const bool exploring = m_Session->Exploring();
-    if (exploring && !m_ExploringCamera)
-    {
-        // Scene missing or broken: do not fake an empty exploration. The
-        // session's next Update sees no scene and drops to standby by itself.
-        if (!BeginExplorationCamera())
-        {
-            m_Session->SetSceneAvailable(false);
-        }
-    }
-    if (!exploring)
-    {
-        if (m_ExploringCamera)
-        {
-            EndExplorationCamera();
-        }
-        m_HudFade = std::max(0.0f, m_HudFade - dt * 3.0f);
-        return;
-    }
-
-    if (m_Explore)
-    {
-        if (m_ExploreAutopilot)
-        {
-            // §11.3 capture path: hold the handoff shot, approach, then swing
-            // about 36 degrees for a side view. These are the same
-            // SetMove/Look calls a user's keys and mouse make; the camera and
-            // collision code see nothing special.
-            m_AutopilotElapsed += dt;
-            const float t = m_AutopilotElapsed;
-            m_ExploreKeys = ExplorationKeys{};
-            m_Session->NoteExplorationActivity();
-            if (t >= 1.0f && t < 2.4f)
-            {
-                m_ExploreKeys.forward = true;
-            }
-            else if (t >= 2.8f && t < 3.9f)
-            {
-                // ~36 degrees at the default 0.12 deg/px sensitivity: enough
-                // to read the side of the subject while keeping it framed.
-                m_Explore->Look(300.0f * dt, 0.0f);
-            }
-        }
-        // Released pointer = paused input. The camera still damps to a stop,
-        // but WASD is ignored until the user recaptures.
-        const bool inputActive = m_PointerCaptured || m_ExploreAutopilot;
-        m_Explore->SetMove(
-            inputActive
-                ? static_cast<float>(m_ExploreKeys.forward)
-                    - static_cast<float>(m_ExploreKeys.back)
-                : 0.0f,
-            inputActive
-                ? static_cast<float>(m_ExploreKeys.right)
-                    - static_cast<float>(m_ExploreKeys.left)
-                : 0.0f,
-            inputActive
-                ? static_cast<float>(m_ExploreKeys.up)
-                    - static_cast<float>(m_ExploreKeys.down)
-                : 0.0f);
-        m_Explore->SetSprint(inputActive && m_ExploreKeys.sprint);
-        m_Explore->Update(dt);
-    }
-    m_HoverName = PickExplorationTarget();
-
-    // Local label policy: only the part under the crosshair (or the clicked
-    // selection) gets a name, and it fades out when the user looks away. The
-    // teaching labels stay a director-camera device; that is the spec's
-    // "exploration reduces label density" without letting boxes pile up on a
-    // moving camera.
-    const std::string& active =
-        !m_SelectedName.empty() ? m_SelectedName : m_HoverName;
-    if (!active.empty())
-    {
-        m_HudLabel = active;
-        m_HudLabelSelected = !m_SelectedName.empty();
-    }
-    const float labelTarget = active.empty() ? 0.0f : 1.0f;
-    const float labelRate = labelTarget > m_HudLabelMix ? 12.0f : 5.0f;
-    m_HudLabelMix +=
-        (labelTarget - m_HudLabelMix) * std::min(1.0f, labelRate * dt);
-    m_HudFade = std::min(1.0f, m_HudFade + dt * 2.0f);
-}
-
-std::string AssistantWindow::PickExplorationTarget() const
-{
-    if (!m_Khse || !m_Explore || m_Khse->volumes.empty())
-    {
-        return std::string();
-    }
-    const int width = std::max(1, m_Window.GetWidth());
-    const int height = std::max(1, m_Window.GetHeight());
-    const float aspect =
-        static_cast<float>(width) / static_cast<float>(height);
-    const khse::CameraState camera = m_Explore->CameraState(aspect);
-    const khse::Vec3 origin = camera.position;
-    const khse::Vec3 forward =
-        khse::Normalize(khse::Sub(camera.target, origin));
-    const khse::Vec3 right = khse::Normalize(khse::Cross(forward, camera.up));
-    const khse::Vec3 up = khse::Cross(right, forward);
-
-    // Captured pointer: the crosshair is the centre of the frame. Released
-    // pointer: the ordinary cursor position selects, so hover still works.
-    float ndcX = 0.0f;
-    float ndcY = 0.0f;
-    if (!m_PointerCaptured)
-    {
-        double cursorX = 0.0;
-        double cursorY = 0.0;
-        m_Window.GetCursorPos(cursorX, cursorY);
-        ndcX = static_cast<float>(cursorX / width * 2.0 - 1.0);
-        ndcY = static_cast<float>(1.0 - cursorY / height * 2.0);
-    }
-    const float tanHalf =
-        std::tan(m_Khse->document.camera.fovDegrees * 0.5f
-                 * 3.14159265358979323846f / 180.0f);
-    const khse::Vec3 direction = khse::Normalize(khse::Add(
-        forward, khse::Add(khse::Scale(right, ndcX * tanHalf * aspect),
-                           khse::Scale(up, ndcY * tanHalf))));
-
-    float best = 3.4e38f;
-    const std::string* bestName = nullptr;
-    for (const KhseTurnState::ExplorationVolume& volume : m_Khse->volumes)
-    {
-        float tEnter = 0.0f;
-        float tExit = 0.0f;
-        if (!RayAabbEntry(origin, direction, volume.low, volume.high,
-                          tEnter, tExit))
-        {
-            continue;
-        }
-        if (tEnter < best)
-        {
-            best = tEnter;
-            bestName = &volume.name;
-        }
-    }
-    return bestName != nullptr ? *bestName : std::string();
 }
 
 int AssistantWindow::Run()
@@ -3195,7 +2392,6 @@ int AssistantWindow::Run()
 
         PollAppearance(now);
         PollRuntimeHealth(now);
-        PollScene(now);
         // Display Host first: a published artifact claims the stage for the
         // turn, so the native scene builder below is skipped instead of
         // compiling a document nobody will see.
@@ -3301,7 +2497,6 @@ int AssistantWindow::Run()
         // Free camera, pointer capture and inactivity activity for EXPLORING.
         // Runs after the session Update so a reply that just ended starts
         // exploration in the same frame the phase changes.
-        UpdateExploration(dt);
 
         hologram::HologramFrame frame;
         frame.time = static_cast<float>(now);
@@ -3333,17 +2528,27 @@ int AssistantWindow::Run()
         const std::string& liveText = gate.textAllowed
             ? m_Session->Presentation().visibleText
             : gate.statusText;
-        if (!liveText.empty() && !m_Session->Presentation().activeTurn.IsNil())
+        if (m_Subtitles && !liveText.empty()
+            && !m_Session->Presentation().activeTurn.IsNil())
         {
             replyRun.utf8 = liveText;
+            // The text layout centres each line inside the box that starts at
+            // anchor.x and spans maxWidth. Pass the box's left edge, not the
+            // window centre: the old centre anchor pushed every line half a
+            // box to the right and clipped its tail off the window.
+            const float replyMaxWidth =
+                static_cast<float>(frame.width) * 0.82f;
             replyRun.anchor = glm::vec2(
-                static_cast<float>(frame.width) * 0.5f,
+                (static_cast<float>(frame.width) - replyMaxWidth) * 0.5f,
                 static_cast<float>(frame.height) - 42.0f * frame.dpr);
             replyRun.align = scene::TextAlign::Center;
             replyRun.pixelSize =
                 (gate.textAllowed ? 17.0f : 15.0f) * frame.dpr;
-            replyRun.maxWidth = static_cast<float>(frame.width) * 0.82f;
+            replyRun.maxWidth = replyMaxWidth;
             replyRun.maxLines = 4;
+            // The anchor is the bottom margin: a two- or three-line reply
+            // grows upward and stays fully on screen.
+            replyRun.bottomAnchor = true;
             replyRun.color = gate.textAllowed
                 ? glm::vec4(0.88f, 0.94f, 1.0f, 0.88f)
                 : glm::vec4(0.74f, 0.82f, 0.92f, 0.72f);
@@ -3367,7 +2572,7 @@ int AssistantWindow::Run()
         // middle, where its kernel sat inside the diagram and competed with
         // the answer. Moved by one eased value so entry and exit are mirror
         // images (home first, then grow).
-        // A KHSE document is a performance authored against the spoken answer
+        // A native scene is a performance authored against the spoken answer
         // (a 12 s takeoff, a cycle of an engine), so it enters when speaking
         // begins rather than while the brain is still thinking.
         // The gate needs an independent preview mix. A native scene normally
@@ -3382,7 +2587,7 @@ int AssistantWindow::Run()
                     && !m_Session->AudioPlaying()));
         const float gatePreviewMix = gateHoldsScene ? 1.0f : 0.0f;
         const float baseSceneMix = std::max(frame.speakMix, gatePreviewMix);
-        const bool sceneOnStage = m_HasScene && (m_HasKhse || m_HasFixed)
+        const bool sceneOnStage = m_HasScene && m_HasFixed
             && baseSceneMix > 0.02f;
         const float dockTarget = sceneOnStage ? 1.0f : 0.0f;
         const float dockTau = dockTarget > m_OrbDock ? 0.55f : 0.40f;
@@ -3391,406 +2596,16 @@ int AssistantWindow::Run()
         frame.orbDock = m_OrbDock;
 
         float sceneMix = 0.0f;
-        if (m_HasScene && (m_HasKhse || m_HasFixed))
+        if (m_HasScene && m_HasFixed)
         {
             sceneMix = baseSceneMix;
             sceneMix *= SmoothStep(0.50f, 0.92f, m_OrbDock);
         }
 
-        // KHSE true-3D turn: sample the compiled document at the turn clock,
-        // lay its labels out in screen space, and hand both to the renderer.
-        // Only while the scene owns the stage — the renderer does not gate
-        // these channels itself, and a stale wireframe must not linger after
-        // the orb has travelled home.
-        hologram::detail::Frame3D khseFrame;
-        // True when a native scene was actually submitted this frame. The
-        // gate may only take its evidence after SwapBuffers: RendererFirstFrame
-        // and SurfacePresented both have to have happened.
+        // Fixed scene: the home-device constellation. The renderer draws it
+        // from the facts collected at turn start; the turn clock drives the
+        // badge ignition once per reply.
         bool nativeFrameSubmitted = false;
-        // Exploration HUD (control hint + hover/selection label). Declared in
-        // the loop scope so the renderer's pointer stays valid for the call.
-        hologram::detail::KhseAnnotationFrame exploreHud;
-        const bool khseOnStage =
-            m_HasKhse && m_Khse != nullptr && sceneMix > 0.02f;
-        if (khseOnStage)
-        {
-            KhseTurnState& turn = *m_Khse;
-            if (turn.startTime < 0.0)
-            {
-                turn.startTime = now;
-            }
-            float khseTime =
-                std::max(0.0f, static_cast<float>(now - turn.startTime));
-            // Looping documents (the engine cycle) repeat until the turn
-            // ends, so the scene clock wraps exactly like PlaybackClock.
-            const float khseDuration = turn.document.scene.duration;
-            const float spoken = m_Session->SpeechProgress();
-            if (turn.document.scene.loop && khseDuration > 1.0e-4f)
-            {
-                khseTime = std::fmod(khseTime, khseDuration);
-            }
-            else if (spoken >= 0.0f && khseDuration > 1.0e-3f)
-            {
-                // One-shot scenes are performances authored against the
-                // spoken answer, and the answer usually runs far longer than
-                // the authored `duration` (an 8 s diagram against 30 s of
-                // speech). Map the clock onto how much of the answer has
-                // actually been delivered, so the whole performance spans
-                // the speech instead of finishing early and standing still -
-                // three quarters of a reply spent on a frozen frame reads as
-                // a hung program, not as a composed shot.
-                khseTime = std::clamp(spoken, 0.0f, 1.0f)
-                    * khseDuration;
-                khseTime = std::min(khseTime, khseDuration - 1.0e-3f);
-            }
-            else if (khseDuration > 1.0e-3f)
-            {
-                // No spoken clock (silent clip or player without progress):
-                // hold the last pose. Stop the clock just inside the duration
-                // so the final frame keeps what the author placed at its end.
-                khseTime = std::min(khseTime, khseDuration - 1.0e-3f);
-            }
-            // While the gate waits for proof, the preview shows the authored
-            // initial pose. Advancing the performance before the user can see
-            // it would spend the opening beat off screen.
-            if (gate.required && gate.Waiting())
-            {
-                khseTime = 0.0f;
-            }
-            const int width = m_Window.GetWidth();
-            const int height = m_Window.GetHeight();
-            const float dpr = m_Window.GetContentScale();
-
-            hologram::detail::KhseFrameOptions khseOptions;
-            khseOptions.width = width;
-            khseOptions.height = height;
-            khseOptions.dpr = dpr;
-            khseOptions.quality =
-                hologram::detail::KhseQualityFromEnvironment();
-            // Exploration replaces the director shot with the free camera. The
-            // state is a local so it stays valid for the duration of Submit.
-            khse::CameraState exploreCamera;
-            if (m_Session->Exploring() && m_ExploringCamera && m_Explore)
-            {
-                const float aspect = static_cast<float>(width)
-                    / static_cast<float>(std::max(height, 1));
-                exploreCamera = m_Explore->CameraState(aspect);
-                khseOptions.cameraOverride = &exploreCamera;
-            }
-            std::string error;
-            if (!hologram::detail::SubmitKhseScene(
-                    turn.document, turn.scene, turn.prepared,
-                    khseTime, khseOptions, khseFrame, &error))
-            {
-                if (!turn.warnedSubmit)
-                {
-                    LOG_WARN("KHSE: submit failed: " << error);
-                    turn.warnedSubmit = true;
-                }
-            }
-            else
-            {
-                frame.extra3d = &khseFrame;
-                frame.blackBackdrop = true;
-                nativeFrameSubmitted = true;
-
-                // Teaching labels are placed against the director camera. Once
-                // exploration owns the view their boxes would be anchored to a
-                // shot nobody is looking through, so the HUD keeps only the
-                // hovered/selected object's name and the label density drops.
-                if (!m_Session->Exploring() && !turn.scene.annotations.empty())
-                {
-                    if (turn.metricsFont != m_AppliedFont)
-                    {
-                        std::string metricsError;
-                        if (!hologram::detail::LoadTextAtlasMetricsForPack(
-                                hologram::detail::AssetRegistry::DefaultRoot(),
-                                m_AppliedFont, turn.metrics, metricsError))
-                        {
-                            LOG_WARN("KHSE: text metrics unavailable: "
-                                     << metricsError);
-                        }
-                        turn.metricsFont = m_AppliedFont;
-                    }
-                    hologram::detail::KhseAnnotationLayoutOptions
-                        annotationOptions;
-                    annotationOptions.width = width;
-                    annotationOptions.height = height;
-                    annotationOptions.dpr = dpr;
-                    const float aspect = static_cast<float>(width)
-                        / static_cast<float>(std::max(height, 1));
-                    const bool keepOutOk =
-                        hologram::detail::KhseSubjectKeepOut(
-                            turn.document, turn.scene, khseTime, aspect,
-                            width, height, 10.0f * dpr,
-                            annotationOptions.keepOut);
-                    std::string annotationError;
-                    if (!keepOutOk
-                        || !turn.annotationManager.Layout(
-                            turn.document, khseTime, aspect, turn.metrics,
-                            annotationOptions, turn.annotations,
-                            &annotationError))
-                    {
-                        if (!turn.warnedAnnotations)
-                        {
-                            LOG_WARN("KHSE: annotations failed"
-                                     << (annotationError.empty()
-                                             ? std::string()
-                                             : ": " + annotationError));
-                            turn.warnedAnnotations = true;
-                        }
-                    }
-                    else if (turn.annotations.onScreenCount > 0)
-                    {
-                        frame.khseText = &turn.annotations;
-                    }
-                }
-
-                // Exploration HUD: scene name, one fading control line and,
-                // at most, one hovered/selected object name. The director's
-                // annotation frame is deliberately not inherited: those boxes
-                // were placed for a camera nobody is looking through, and
-                // pinning them on screen is exactly the "labels piled up on a
-                // fixed layer" failure the exploration mode must avoid. A part
-                // gets its local name only while it is under the crosshair (or
-                // selected), and the tag fades out when the user looks away.
-                if (m_Session->Exploring() && m_ExploringCamera)
-                {
-                    const float fade = m_HudFade;
-                    if (fade > 0.01f)
-                    {
-                        if (!turn.document.scene.title.empty())
-                        {
-                            hologram::detail::TextRun title;
-                            title.utf8 = turn.document.scene.title;
-                            title.anchor = glm::vec2(
-                                static_cast<float>(width) * 0.5f,
-                                40.0f * dpr);
-                            title.align = scene::TextAlign::Center;
-                            title.pixelSize = 16.0f * dpr;
-                            // Center alignment measures from the anchor only
-                            // when maxWidth is 0; a wrapping box would put the
-                            // centred line at anchor + (maxWidth - width) / 2
-                            // and push a short title to the right edge.
-                            title.maxWidth = 0.0f;
-                            title.maxLines = 1;
-                            title.color = glm::vec4(0.80f, 0.90f, 1.0f,
-                                                    0.55f * fade);
-                            exploreHud.runs.push_back(std::move(title));
-                        }
-
-                        hologram::detail::TextRun hint;
-                        hint.utf8 = (m_PointerCaptured || m_ExploreAutopilot)
-                            ? "鼠标 视角 · WASD 移动 · Space/Ctrl 升降 · "
-                              "Shift 加速 · 滚轮 调速 · Esc 释放鼠标"
-                            : "点击画面或按 Esc 重新捕获鼠标 · "
-                              "直接说话即可提问";
-                        hint.anchor = glm::vec2(24.0f * dpr,
-                                                static_cast<float>(height)
-                                                    - 30.0f * dpr);
-                        hint.align = scene::TextAlign::Left;
-                        hint.pixelSize = 14.0f * dpr;
-                        hint.maxWidth = static_cast<float>(width) - 48.0f * dpr;
-                        hint.maxLines = 1;
-                        hint.color =
-                            glm::vec4(0.62f, 0.82f, 1.0f, 0.72f * fade);
-                        exploreHud.runs.push_back(std::move(hint));
-
-                        // Teaching labels stay readable in exploration, but
-                        // only the few nearest to the free camera: a fixed
-                        // pile would contradict the reduced-density rule as
-                        // much as removing them entirely. Anchors and leaders
-                        // are projected through the exploration camera, and
-                        // the posed objects still track the scene clock.
-                        if (turn.metricsFont != m_AppliedFont)
-                        {
-                            std::string metricsError;
-                            if (!hologram::detail::LoadTextAtlasMetricsForPack(
-                                    hologram::detail::AssetRegistry::DefaultRoot(),
-                                    m_AppliedFont, turn.metrics, metricsError))
-                            {
-                                LOG_WARN("KHSE: text metrics unavailable: "
-                                         << metricsError);
-                            }
-                            turn.metricsFont = m_AppliedFont;
-                        }
-                        khse::Pose labelPose;
-                        if (khse::EvaluatePose(turn.document, khseTime,
-                                               labelPose))
-                        {
-                            struct LabelCandidate
-                            {
-                                float distance = 0.0f;
-                                std::size_t index = 0;
-                            };
-                            std::vector<LabelCandidate> candidates;
-                            for (std::size_t i = 0;
-                                 i < turn.document.annotations.size(); ++i)
-                            {
-                                const khse::Annotation& annotation =
-                                    turn.document.annotations[i];
-                                if (annotation.type == "scene_title"
-                                    || annotation.anchor.object.empty()
-                                    || !hologram::detail::
-                                           KhseAnnotationVisibleAt(
-                                               turn.document, annotation,
-                                               khseTime))
-                                {
-                                    continue;
-                                }
-                                for (std::size_t o = 0;
-                                     o < turn.document.objects.size(); ++o)
-                                {
-                                    if (turn.document.objects[o].id
-                                        != annotation.anchor.object)
-                                    {
-                                        continue;
-                                    }
-                                    if (o >= labelPose.world.size())
-                                    {
-                                        break;
-                                    }
-                                    const khse::Mat4& matrix = labelPose.world[o];
-                                    const khse::Vec3 origin{
-                                        matrix.m[12], matrix.m[13],
-                                        matrix.m[14]};
-                                    candidates.push_back(
-                                        {khse::Length(khse::Sub(
-                                             origin, exploreCamera.position)),
-                                         i});
-                                    break;
-                                }
-                            }
-                            // Four labels at most, nearest first. The budget
-                            // is the "reduced density" the exploration mode
-                            // promises; the hover/selection tag adds at most
-                            // one more name under the crosshair.
-                            constexpr std::size_t kLabelBudget = 4;
-                            std::sort(candidates.begin(), candidates.end(),
-                                      [](const LabelCandidate& left,
-                                         const LabelCandidate& right)
-                                      {
-                                          return left.distance < right.distance;
-                                      });
-                            if (candidates.size() > kLabelBudget)
-                            {
-                                candidates.resize(kLabelBudget);
-                            }
-                            if (!candidates.empty())
-                            {
-                                khse::Document focused = turn.document;
-                                focused.annotations.clear();
-                                for (const LabelCandidate& candidate :
-                                     candidates)
-                                {
-                                    focused.annotations.push_back(
-                                        turn.document.annotations[
-                                            candidate.index]);
-                                }
-                                const float labelAspect =
-                                    static_cast<float>(width)
-                                    / static_cast<float>(std::max(height, 1));
-                                hologram::detail::
-                                    KhseAnnotationLayoutOptions labelOptions;
-                                labelOptions.width = width;
-                                labelOptions.height = height;
-                                labelOptions.dpr = dpr;
-                                labelOptions.camera = &exploreCamera;
-                                if (!hologram::detail::KhseSubjectKeepOut(
-                                        turn.document, turn.scene, khseTime,
-                                        labelAspect, width, height,
-                                        10.0f * dpr, labelOptions.keepOut,
-                                        &exploreCamera))
-                                {
-                                    labelOptions.keepOut.clear();
-                                }
-                                // The scene name is a fixed band at the top
-                                // of the frame drawn by a different layer, so
-                                // the label solver cannot see it. Reserve the
-                                // band explicitly: a teaching label stacked
-                                // over the title (the engine's 火花塞 did) is
-                                // unreadable even when the two boxes never
-                                // formally collide.
-                                if (!turn.document.scene.title.empty())
-                                {
-                                    hologram::detail::TextRun titleMeasure;
-                                    titleMeasure.utf8 = turn.document.scene.title;
-                                    titleMeasure.anchor = glm::vec2(
-                                        static_cast<float>(width) * 0.5f,
-                                        40.0f * dpr);
-                                    titleMeasure.align = scene::TextAlign::Center;
-                                    titleMeasure.pixelSize = 16.0f * dpr;
-                                    titleMeasure.maxWidth = 0.0f;
-                                    titleMeasure.maxLines = 1;
-                                    const hologram::detail::TextLayout measured =
-                                        hologram::detail::LayoutText(
-                                            turn.metrics, titleMeasure);
-                                    const float pad = 8.0f * dpr;
-                                    labelOptions.keepOut.push_back(glm::vec4(
-                                        static_cast<float>(width) * 0.5f
-                                            - measured.width * 0.5f - pad,
-                                        40.0f * dpr - pad,
-                                        measured.width + 2.0f * pad,
-                                        measured.height + 2.0f * pad));
-                                }
-                                hologram::detail::KhseAnnotationFrame labels;
-                                std::string labelError;
-                                if (hologram::detail::LayoutKhseAnnotations(
-                                        focused, khseTime, labelAspect,
-                                        turn.metrics, labelOptions, labels,
-                                        &labelError))
-                                {
-                                    for (hologram::detail::TextRun& run :
-                                         labels.runs)
-                                    {
-                                        run.color.a *= fade;
-                                        exploreHud.runs.push_back(
-                                            std::move(run));
-                                    }
-                                    for (hologram::detail::KhseAnnotationLeader&
-                                             leader : labels.leaders)
-                                    {
-                                        leader.color.a *= fade;
-                                        exploreHud.leaders.push_back(leader);
-                                    }
-                                }
-                                else if (!labelError.empty())
-                                {
-                                    LOG_WARN("KHSE: exploration labels failed: "
-                                             << labelError);
-                                }
-                            }
-                        }
-
-                        if (!m_HudLabel.empty() && m_HudLabelMix > 0.01f)
-                        {
-                            hologram::detail::TextRun tag;
-                            tag.utf8 =
-                                (m_HudLabelSelected ? "选中 · " : "")
-                                + m_HudLabel;
-                            tag.anchor = glm::vec2(
-                                static_cast<float>(width) * 0.5f,
-                                static_cast<float>(height) * 0.5f
-                                    + 26.0f * dpr);
-                            tag.align = scene::TextAlign::Center;
-                            tag.pixelSize = 15.0f * dpr;
-                            tag.maxWidth = static_cast<float>(width) * 0.6f;
-                            tag.maxLines = 2;
-                            tag.color = glm::vec4(0.85f, 0.93f, 1.0f,
-                                                  0.85f * fade
-                                                      * m_HudLabelMix);
-                            exploreHud.runs.push_back(std::move(tag));
-                        }
-                    }
-                    frame.khseText = &exploreHud;
-                }
-            }
-        }
-
-        // Fixed scene: the home-device constellation or the weather diorama.
-        // Same staging as a KHSE turn (the orb has docked, the scene owns the
-        // centre), but the renderer draws it from the facts collected at turn
-        // start. The turn clock drives the badge ignition once per reply.
         if (m_HasFixed && m_FixedScene && sceneMix > 0.02f)
         {
             m_FixedScene->mix = sceneMix;

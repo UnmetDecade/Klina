@@ -77,6 +77,18 @@ common::Result<LLMCompletion> LocalLLM::Complete(const LLMRequest& request)
         {"temperature", common::JsonValue(0.0)},
         {"stream", common::JsonValue(false)},
     };
+    // This provider speaks the OpenAI-compatible /v1/chat/completions shape
+    // (Ollama's compatibility layer and llama.cpp both accept `max_tokens`).
+    // Do not also send Ollama's native `options.num_predict`: mixing the two
+    // schemas is not accepted by either endpoint. A server that silently
+    // ignores the field is still covered by the post-response length check.
+    if (m_Config.send_max_tokens && request.max_output_tokens > 0)
+    {
+        body.emplace(
+            "max_tokens",
+            common::JsonValue(
+                static_cast<std::int64_t>(request.max_output_tokens)));
+    }
 
     HttpRequest http;
     http.url = ChatCompletionsUrl(m_Config.base_url);
@@ -152,16 +164,61 @@ common::Result<LLMCompletion> LocalLLM::Complete(const LLMRequest& request)
     }
     LLMCompletion completion;
     completion.text = std::move(text);
+    completion.usage.model = m_Config.model;
+    completion.usage.provider = "local";
     const common::JsonValue* usage = document.Find("usage");
     if (usage != nullptr && usage->IsObject())
     {
-        completion.tokens_used = static_cast<std::size_t>(
-            usage->IntOr("total_tokens", 0));
+        // OpenAI-compatible fields. Each is tracked separately: a server may
+        // omit one, and a missing field must stay Unknown rather than 0.
+        const auto as_count = [](const common::JsonValue& value) {
+            const std::int64_t number = value.AsInt(0);
+            return number < 0 ? std::size_t{0}
+                              : static_cast<std::size_t>(number);
+        };
+        const common::JsonValue* prompt_tokens =
+            usage->Find("prompt_tokens");
+        if (prompt_tokens == nullptr)
+        {
+            prompt_tokens = usage->Find("input_tokens");
+        }
+        if (prompt_tokens != nullptr && prompt_tokens->IsNumber())
+        {
+            completion.usage.input_known = true;
+            completion.usage.input_tokens = as_count(*prompt_tokens);
+        }
+        const common::JsonValue* completion_tokens =
+            usage->Find("completion_tokens");
+        if (completion_tokens == nullptr)
+        {
+            completion_tokens = usage->Find("output_tokens");
+        }
+        if (completion_tokens != nullptr && completion_tokens->IsNumber())
+        {
+            completion.usage.output_known = true;
+            completion.usage.output_tokens = as_count(*completion_tokens);
+        }
+        const common::JsonValue* total = usage->Find("total_tokens");
+        if (total != nullptr && total->IsNumber())
+        {
+            completion.usage.total_known = true;
+            completion.usage.total_tokens = as_count(*total);
+        }
+        if (completion.usage.input_known || completion.usage.output_known
+            || completion.usage.total_known)
+        {
+            completion.usage.source = UsageSource::Provider;
+        }
     }
-    if (completion.tokens_used == 0)
+    if (!completion.usage.Known())
     {
-        completion.tokens_used =
-            request.prompt.size() / 4 + completion.text.size() / 4;
+        // No provider usage: keep an explicitly marked local estimate so the
+        // turn budget still has a number, but never present it as measured.
+        completion.usage.source = UsageSource::Estimated;
+        completion.usage.input_known = true;
+        completion.usage.input_tokens = request.prompt.size() / 4;
+        completion.usage.output_known = true;
+        completion.usage.output_tokens = completion.text.size() / 4;
     }
     return common::Result<LLMCompletion>::Ok(std::move(completion));
 }

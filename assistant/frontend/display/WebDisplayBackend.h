@@ -31,16 +31,4 @@ void DisplayWithAutoreleasePool(const std::function<void()>& body);
 // callbacks (navigation, script messages) run between lifecycle calls.
 void DisplayPumpRunLoop(double seconds);
 
-// Native OpenGL backend: binds the existing hologram renderer to the unified
-// lifecycle without changing how it draws. Capture is delegated to a host
-// callback because the renderer owns the framebuffer.
-std::unique_ptr<IBackendFactory> MakeNativeOpenGlBackendFactory();
-
-// Installed by the desktop (or the display check tool): renders the current
-// native frame and writes a PNG. The native backend never touches GL directly,
-// so the existing hologram renderer stays the only owner of its framebuffer.
-using NativeCaptureHook =
-    std::function<bool(const std::string& path, std::string& error)>;
-void SetNativeCaptureHook(NativeCaptureHook hook);
-
 } // namespace klina::display

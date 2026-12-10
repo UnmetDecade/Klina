@@ -24,7 +24,6 @@ Klina 守护进程（大脑 = 远程模型 API）
   └─ 返回 {"reply": "...", "rationale": "...", "calls": [],
            "presentation": {...}?, "display": {...}?}
        reply 就是执行结果；calls 固定为空，避免重复执行；
-       presentation 是 KHSE 场景文档（仅在走场景通道时），
        display 是 display_publish 回显的 manifest（仅在成功发布时）
 ```
 
@@ -57,8 +56,8 @@ Klina 守护进程（大脑 = 远程模型 API）
 需要展示时，Agent 自行选择技术并通过 `display_publish` 提交。桥接以本回合
 `display_publish` 的真实回执为准：最终 JSON 的 `display` 可以只写 `artifact_id`，
 也可以完全省略，桌面仍会收到最近一次成功发布；模型自己编的 manifest 不会被
-信任。发布成功不等于首帧可见，失败必须如实反馈。KHSE 底层实现仍保留给 Klina
-自身渲染和兼容路径，但提示词不要求 Agent 使用。
+信任。发布成功不等于首帧可见，失败必须如实反馈。桌面端不再渲染原生场景
+文档，展示一律走发布通道。
 
 **发布与重新展示是两件事**。`display_publish` 写入一个新的不可变版本；要再次
 展示本机已有的作品，先 `display_artifacts` 查到它的 `artifact_id` 与 `version`，
@@ -203,34 +202,9 @@ MCP 服务器由本桥接随 `claude` 子进程注入。注册的工具包括：
 - 视觉检查：`visual_inspect`、`visual_crop`、`visual_info`，仅在
   `KLINA_VISUAL_HANDLES=1` 时注册。
 
-`validate_scene` 的实现仍在源码中，但未注册；下面给出它的契约说明：
-
-- **默认纯文本**：把文档写入临时文件，运行
-  `build-super/assistant/scene_preview`——桌面端离线预览使用的同一个二进制，
-  走 `Validate → Compile(DomainGeometryRegistry) → PrepareKhseScene →
-  SubmitKhseScene → render`。返回 `ok / document / scene / annotations /
-  audit / diagnostics / advice`：
-  - `document`：紧凑 JSON 字节数与 64 KB 传输预算余量；
-  - `scene`：编译后的部件/顶点/三角形/结构边真实计数；
-  - `annotations`：`visible / on_screen / clipped / overlapping /
-    missing_glyphs`；
-  - `audit[]`：仅建议的场景质量审计（`static_scene` / `short_motion` /
-    `floating_anchor` / `unlinked_label` / `low_contrast`），来自
-    `scene_preview` 的 `khse: audit` 行，不使校验失败；
-  - `diagnostics`：`code + 精确字段路径 + 消息`（如
-    `unknown_field /objects/0/nonsense`）；
-  - `advice`：把计数与 `audit[]` 翻译成机械修复建议（超预算、标注重叠/
-    裁切/缺字形/出屏、静止场景、动画提前结束、悬空标注、对比度）。
-- **`include_screenshot=true`**：同一进程把真实帧编码为 JPEG 图像块回传
-  （长边 1280，q72；超过 256 KB 退 q52；30 s 超时）。截图是像素真相。
-- **`times`**：一次调用最多 3 个采样秒数，逐帧返回计数与建议；只在一帧出现
-  的缺陷带 `at 6s:` 前缀。
-- **失败降级**：结构校验失败时返回 `ok:false` 与诊断，不尝试截图；截图失败
-  只在 `screenshot.error` 里说明，结构诊断不会丢失。
-- **预算**：每轮最多 2 次（`_VALIDATE_BUDGET`），超预算直接报错，避免模型
-  无限自检。
-
-`validate_scene` 只审计、不改场景；最终呈现仍由桥接原样转交桌面 seam。
+场景文档校验工具（`validate_scene`）随原生场景管线一起移除：`scene_preview`
+二进制已删除，桥接不再提供场景文档预览或截图。作品的呈现以发布回执与桌面端
+首帧证据为准。
 
 ### 视觉创作知识卡
 

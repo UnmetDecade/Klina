@@ -28,8 +28,8 @@ asset root.
 ## Runtime contract
 
 The pack is referenced as `particles:star_atlas`. `AssetRegistry` resolves and
-hashes the atlas exactly like a model file. `scene_preview --asset-check`
-verifies the CC0 license, `LICENSE.txt`, file existence, the sha256, the
+hashes the atlas. Startup validation checks the CC0 license, `LICENSE.txt`,
+file existence and the sha256; `test_asset_licenses.py` checks the
 244,625-byte size and the 2 MB per-texture budget.
 
 The renderer treats alpha as the mask and keeps the vertex colour, so the same

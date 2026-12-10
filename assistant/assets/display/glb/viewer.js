@@ -1,7 +1,8 @@
 // Trusted GLB viewer. It loads a vetted model from the artifact host and
 // provides the interaction the Display Host contract promises: orbit, zoom,
 // focus, per-part visibility and glTF animation playback. The model never
-// becomes KHSE, and nothing here exposes host capabilities to the asset.
+// reaches the native renderer, and nothing here exposes host capabilities
+// to the asset.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";

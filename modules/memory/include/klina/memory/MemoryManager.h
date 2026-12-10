@@ -45,21 +45,47 @@ struct MemoryRecallOptions
     // another project are skipped (global records still apply).
     std::string project_id;
     bool include_unverified = true;
+    // Fills MemoryRecallResult::trace with a bounded, per-record explanation
+    // (score, source and why a record was kept or dropped). Off by default.
+    bool trace = false;
 };
 
 struct MemoryRecallStats
 {
+    // Candidates returned by the narrowed store query, examined by recall.
     std::size_t scanned = 0;
+    // Store pages read; records beyond the read cap are not examined.
+    std::size_t pages = 0;
     std::size_t matched = 0;
     std::size_t returned = 0;
     std::size_t bytes = 0;
+    // Why candidates were dropped after the query narrowed them.
+    std::size_t not_approved = 0;
+    std::size_t wrong_project = 0;
+    std::size_t no_match = 0;
     std::int64_t elapsed_us = 0;
+};
+
+inline constexpr std::size_t kMaxRecallTrace = 16;
+
+struct MemoryRecallTrace
+{
+    domain::MemoryId memory_id;
+    int score = 0;
+    domain::MemorySource source = domain::MemorySource::UserExplicit;
+    bool returned = false;
+    // Empty when returned; otherwise the drop reason: not_approved,
+    // project, no_match or budget.
+    std::string filter;
 };
 
 struct MemoryRecallResult
 {
     std::vector<domain::MemoryRecord> records;
     MemoryRecallStats stats;
+    // Populated only when MemoryRecallOptions::trace is set, capped at
+    // kMaxRecallTrace entries.
+    std::vector<MemoryRecallTrace> trace;
 };
 
 // Memory policy. The store is dumb; this class enforces:

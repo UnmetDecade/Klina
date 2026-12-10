@@ -14,6 +14,7 @@ uniform float uNear;
 uniform float uFar;
 uniform float uFadeDistance;
 
+
 out vec4 outColor;
 
 // Mirrors detail/Dof.h. A shadow ribbon carries the same depth as its crisp
@@ -35,6 +36,5 @@ float ParticleVisibility()
 void main()
 {
     float falloff = exp(-3.5 * vEdge * vEdge);
-    outColor = vec4(vColor.rgb,
-                    vColor.a * falloff * ParticleVisibility());
+    outColor = vec4(vColor.rgb, vColor.a * falloff * ParticleVisibility());
 }

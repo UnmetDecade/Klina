@@ -239,6 +239,7 @@ AppearanceSettings ReadAppearance()
     if (book.ok())
     {
         settings.voice = book.Value().appearance.voice;
+        settings.subtitles = book.Value().appearance.subtitles;
         const intelligence::AssistantEffects& effects =
             book.Value().appearance.effects;
         settings.effects.coreGlow = effects.coreGlow;

@@ -14,6 +14,7 @@
 #include "klina/agents/Agents.h"
 #include "klina/common/Result.h"
 #include "klina/domain/AgentStore.h"
+#include "klina/domain/Cancellation.h"
 #include "klina/domain/AgentTask.h"
 #include "klina/domain/ToolInvoker.h"
 
@@ -123,8 +124,12 @@ public:
 
     // Startup reconciliation. Marks every unfinished persisted task
     // RecoveryRequired and emits an event for each. Call once at startup,
-    // before accepting new work.
-    std::vector<domain::AgentTask> RecoverUnfinished();
+    // before accepting new work. Tasks whose recovery state could not be
+    // persisted are appended to `persistence_failures` when provided; they are
+    // still returned because their in-memory terminal event is valid, but the
+    // caller must report that the durable state lags behind.
+    std::vector<domain::AgentTask> RecoverUnfinished(
+        std::vector<domain::AgentTask>* persistence_failures = nullptr);
 
 private:
     // Per-task write state. The mutex serializes event construction,
@@ -136,6 +141,11 @@ private:
         std::uint64_t sequence = 0;
         bool sequence_initialized = false;
         bool terminal_claimed = false;
+        // Handed to every tool handler for this task. Cancel() requests it;
+        // it only stops future steps and never claims a side effect was
+        // undone.
+        std::shared_ptr<domain::CancellationToken> cancellation =
+            std::make_shared<domain::CancellationToken>();
     };
 
     domain::AgentTask Execute(domain::AgentTask task,

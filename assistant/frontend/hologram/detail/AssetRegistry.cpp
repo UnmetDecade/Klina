@@ -482,6 +482,13 @@ AssetRegistry::AssetRegistry(std::string root)
     Discover();
 }
 
+AssetRegistry::AssetRegistry(std::string root, AssetLimits limits)
+    : m_Root(std::move(root))
+    , m_Limits(limits)
+{
+    Discover();
+}
+
 std::string AssetRegistry::DefaultRoot()
 {
     return ContentRoot();
@@ -636,6 +643,31 @@ bool AssetRegistry::Resolve(const scene::AssetRef& ref,
         error = "asset file is missing: " + path.string();
         return false;
     }
+    // Enforce the budget on the actual file before hashing or parsing it:
+    // a multi-gigabyte "OBJ" must not reach LoadObjMesh.
+    const std::uintmax_t fileBytes = fs::file_size(path, fileError);
+    if (fileError)
+    {
+        error = "asset file cannot be sized: " + path.string();
+        return false;
+    }
+    const std::size_t byteBudget = manifest->category == "textures"
+        ? m_Limits.maxTextureBytes
+        : m_Limits.maxModelBytes;
+    if (fileBytes > byteBudget)
+    {
+        error = "asset file exceeds the "
+            + std::to_string(byteBudget) + "-byte budget: "
+            + path.string();
+        return false;
+    }
+    if (entry->bytes >= 0
+        && fileBytes != static_cast<std::uintmax_t>(entry->bytes))
+    {
+        error = "asset file size does not match the manifest: "
+            + path.string();
+        return false;
+    }
     if (!entry->sha256.empty())
     {
         std::string actual;
@@ -707,10 +739,12 @@ const Mesh& AssetRegistry::LoadMesh(const scene::AssetRef& ref,
         return inserted.first->second;
     }
 
-    Mesh mesh = LoadObjMesh(resolved.path);
+    std::string loadError;
+    Mesh mesh = LoadObjMesh(resolved.path, m_Limits, &loadError);
     if (!mesh.loaded)
     {
-        error = "asset has no geometry: " + key;
+        error = "asset failed to load: " + key + ": "
+            + (loadError.empty() ? "no geometry" : loadError);
     }
     m_LoadErrors.emplace(key, error);
     const auto inserted = m_Meshes.emplace(key, std::move(mesh));
@@ -723,7 +757,7 @@ const Mesh& AssetRegistry::LoadMesh(const scene::AssetRef& ref,
 
 bool AssetRegistry::CheckAll(std::string& report,
                              int& failures,
-                             const AssetCheckLimits& limits) const
+                             const AssetLimits& limits) const
 {
     std::ostringstream out;
     failures = 0;
@@ -870,10 +904,13 @@ bool AssetRegistry::CheckAll(std::string& report,
 
             if (manifest->category == "models")
             {
-                const Mesh mesh = LoadObjMesh(path.string());
+                std::string loadError;
+                const Mesh mesh = LoadObjMesh(path.string(), limits,
+                                              &loadError);
                 if (!mesh.loaded)
                 {
-                    fail(label + ": OBJ cannot be parsed");
+                    fail(label + ": OBJ cannot be parsed"
+                         + (loadError.empty() ? "" : ": " + loadError));
                     continue;
                 }
                 const long long triangles =

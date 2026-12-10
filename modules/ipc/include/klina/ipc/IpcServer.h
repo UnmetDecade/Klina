@@ -66,7 +66,9 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> m_Impl;
+    // Shared so a detached connection thread keeps the implementation alive
+    // until its last request returns, even if the IpcServer object is gone.
+    std::shared_ptr<Impl> m_Impl;
 };
 
 } // namespace klina::ipc

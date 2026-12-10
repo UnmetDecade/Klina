@@ -10,43 +10,38 @@
 <main>
   <div class="crumb"><a href="../index.html">文档首页</a> / <a href="../overview.html">总架构</a> / L8</div>
   <h1>L8 场景与渲染</h1>
-  <p class="lead">一份 <code>khse.scene</code> 1.0 文档，一条校验管线，场景级光照，
-    实体面 / 透明外壳 / 线框可以同帧混合。文字版见
+  <p class="lead">场景是大脑发布的 Web 作品，由沙箱化 WKWebView 呈现；光球、家居设备
+    舞台与 HUD 由原生全息渲染器绘制。文字版见
     <a href="scene-render.md">scene-render.md</a>。</p>
 
-  <h2>管线</h2>
+  <h2>发布管线</h2>
   <div class="diagram">
     <div class="flow">
-      <div class="node"><span class="k">khse.scene</span><span class="d">JSON 文档</span></div>
+      <div class="node"><span class="k">display_publish</span><span class="d">HTML / Three.js / GLB</span></div>
       <div class="arrow">→</div>
-      <div class="node hi"><span class="k">Validate</span><span class="d">结构 + 预算</span></div>
+      <div class="node hi"><span class="k">制品清单</span><span class="d">sha256 · 大小 · 允许列表</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">Compile</span><span class="d">场景图</span></div>
+      <div class="node"><span class="k">ArtifactStore</span><span class="d">校验</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">Prepare</span><span class="d">几何 / 文字 / 调色</span></div>
+      <div class="node"><span class="k">DisplayHost</span><span class="d">Prepare → 首帧 → Activate</span></div>
       <div class="arrow">→</div>
-      <div class="node"><span class="k">Submit</span><span class="d">渲染线程</span></div>
+      <div class="node warm"><span class="k">WKWebView</span><span class="d">klina-display:// 沙箱</span></div>
       <div class="arrow">→</div>
-      <div class="node warm"><span class="k">HologramRenderer</span><span class="d">实体 / 透明 / 线框帧</span></div>
-      <div class="arrow">→</div>
-      <div class="node"><span class="k">class-opengl</span><span class="d">屏幕</span></div>
+      <div class="node"><span class="k">桌面窗口</span><span class="d">屏幕</span></div>
     </div>
-    <p class="caption">任何一步失败都返回「哪个对象、哪个字段」的诊断；没有第二条路径。</p>
+    <p class="caption">没有首帧就没有成功：门控只认真实呈现的画面。</p>
   </div>
 
   <h2>三个部分</h2>
   <div class="stack">
-    <div class="band"><div class="tag">khse</div><div class="body">
-      <span class="chip"><b>KhseDocument</b> 文档模型</span>
-      <span class="chip"><b>KhseValidate</b> 校验与预算</span>
-      <span class="chip"><b>KhseSerialize</b> 编解码</span>
-      <span class="chip"><b>KhseRuntime</b> 动画与事件语义</span>
-      <span class="chip"><b>KhseTemplate*</b> 八种确定性场景</span>
+    <div class="band"><div class="tag">display</div><div class="body">
+      <span class="chip"><b>DisplayHost</b> 生命周期与首帧门控</span>
+      <span class="chip"><b>ArtifactStore</b> 制品校验</span>
+      <span class="chip"><b>WebDisplayBackend</b> threejs / web / canvas / glb</span>
     </div></div>
     <div class="band"><div class="tag">hologram</div><div class="body">
-      <span class="chip"><b>KhseAdapter</b> 文档 → 场景</span>
-      <span class="chip"><b>HologramRenderer</b> 实体/透明/线框绘制</span>
-      <span class="chip"><b>KhseAnnotations</b> 标注与引线</span>
+      <span class="chip"><b>HologramRenderer</b> 光球与 HUD</span>
+      <span class="chip"><b>FixedSceneHome</b> 家居设备舞台</span>
       <span class="chip"><b>Palette</b> 调色</span>
       <span class="chip"><b>Scene3D / OrbScene</b> 场景组织</span>
       <span class="chip"><b>TextAtlas / DotText</b> 文字</span>
@@ -59,37 +54,37 @@
     </div></div>
   </div>
 
-  <h2>预算</h2>
+  <h2>发布预算</h2>
   <table>
     <tr><th>项</th><th>上限</th></tr>
-    <tr><td>文档大小</td><td>256 KB</td></tr>
-    <tr><td>传输体积</td><td>64 KB（回复 + 场景共享）</td></tr>
-    <tr><td>对象 / 动画 / 相机 / 标注 / 事件</td><td>256 / 128 / 16 / 32 / 128</td></tr>
-    <tr><td>每条动画关键帧</td><td>64</td></tr>
+    <tr><td>单文件</td><td>4 MB</td></tr>
+    <tr><td>单次发布总量</td><td>8 MB</td></tr>
+    <tr><td>清单</td><td>32 KB</td></tr>
+    <tr><td>每回合发布次数</td><td>2</td></tr>
   </table>
-  <p class="caption">超预算即失败并指明是哪一项；不截断后照画。</p>
+  <p class="caption">超预算即拒绝并返回诊断；不截断后照画。</p>
 
-  <h2>视觉约束</h2>
+  <h2>画面</h2>
   <div class="cols">
     <div class="col">
-      <h4>画面</h4>
+      <h4>原生舞台</h4>
       <ul>
-        <li>外观逐物体：实体面、透明外壳、线框可同帧混合。</li>
-        <li>颜色由大脑选，缺省蓝 / 淡蓝；没有唯一主题。</li>
-        <li>标签缺省白色；探索时只保留最近 4 条。</li>
+        <li>光球：待机 / 听 / 想 / 说四个权重连续插值。</li>
+        <li>家居设备场景：灯、空调、传感器的设备星座。</li>
+        <li>HUD：指示、突触、回答文字与转写。</li>
       </ul>
     </div>
     <div class="col">
-      <h4>标注</h4>
+      <h4>Web 作品</h4>
       <ul>
-        <li>标签绑定锚点并跟随。</li>
-        <li>引线落在物体边缘。</li>
-        <li>不回退到钉住的文字框。</li>
+        <li>作品文件只读、沙箱内呈现，默认无网络。</li>
+        <li>先隐藏加载，首帧到达才替换旧画面。</li>
+        <li>崩溃最多重载 1 次后显式失败。</li>
       </ul>
     </div>
   </div>
 
-  <div class="note">没有 2D 回退：拒绝渲染并返回诊断，比画一张「看起来像」的图更诚实。</div>
+  <div class="note">没有场景文档回退：发布失败返回诊断，原生渲染器不再接受外部场景文档。</div>
 </main>
 </body>
 </html>

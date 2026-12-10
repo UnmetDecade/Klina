@@ -57,9 +57,9 @@ bool ReadBool(const Value& object, const char* key, bool& out);
 // Compact, deterministic serialization (no insignificant whitespace, ordered
 // as stored). Numbers use the shortest representation that round-trips, and
 // UTF-8 passes through unchanged. Used to hand a sub-value of a payload to a
-// component that takes JSON text — for example the brain's KHSE document,
-// which arrives nested inside the Completed payload and must reach
-// khse::Validate byte-for-byte as the model wrote it.
+// component that takes JSON text — for example a display manifest nested
+// inside the Completed payload, which must arrive byte-for-byte as the model
+// wrote it.
 void Serialize(const Value& value, std::string& out);
 
 // --- UTF-8 helpers ---------------------------------------------------------

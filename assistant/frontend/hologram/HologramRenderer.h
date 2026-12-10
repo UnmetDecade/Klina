@@ -13,7 +13,6 @@ namespace detail
 {
 struct FixedSceneSpec;
 struct Frame3D;
-struct KhseAnnotationFrame;
 struct TextRun;
 }
 
@@ -53,21 +52,11 @@ struct HologramFrame
     // screenshots render exactly as before.
     float activityMix = 0.0f; // device/task activity, 0..1
     float errorMix = 0.0f;    // decaying error impulse, 0..1
-    // Optional true-3D frame built by the caller (the KHSE adapter). Its
-    // meshes join the renderer's true-3D channel as depth occluders and its
-    // `wireframe` flag switches the colour pass to structural edges only; the
-    // edges themselves are generated once inside Render. The caller owns the
-    // storage and must keep it alive for the call.
-    const detail::Frame3D* extra3d = nullptr;
-    // Optional KHSE annotations laid out by the caller (screen-space runs
-    // and per-label diagnostics). The renderer only uploads the runs; all
-    // placement and hiding happened before the call.
-    const detail::KhseAnnotationFrame* khseText = nullptr;
     // Optional live reply subtitle. The caller owns the run for the duration
     // of Render. It is drawn after scene labels, so streaming text is visible
     // before the turn's first speech or artifact is ready.
     const detail::TextRun* replyText = nullptr;
-    // Pure wireframe presentation (KHSE): black background, no star field.
+    // Home-device stage presentation: black background, no star field.
     // The orb and HUD keep drawing; only the ambient haze is removed.
     bool blackBackdrop = false;
     // How far the main orb has travelled to its resting corner, 0..1. The

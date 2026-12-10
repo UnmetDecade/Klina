@@ -45,9 +45,10 @@ apps/assistant/AssistantWindow ── assistant_ui  窗口、输入、HUD 数据
 - **渲染层**（`frontend/hologram`）只认识一份固定调色板
   （`Palette`/`OrbPalette()`）与
   `HologramFrame{idle/listen/think/speak, audioLevel}`，不知道「天气」或「灯」。
-- **场景层**（`frontend/khse`）是唯一的场景协议：`khse.scene` 1.0 文档经
-  `Validate → Compile → PrepareKhseScene` 编译成 3D 场景帧，再由
-  `hologram/detail/KhseAdapter` 提交给渲染器。模板与大脑自写文档走同一条管线。
+- **场景层**（`frontend/display`）只承载大脑发布的 Web 作品：制品清单经
+  `ArtifactStore` 校验后由 `DisplayHost` 交给 threejs/web/canvas/glb 后端，
+  在沙箱化的 WKWebView 中呈现。家居设备舞台由 `hologram/detail/FixedScene*`
+  原生绘制，不经过 Web 后端。
 - **业务层**（`AssistantApp`）不依赖 OpenGL：状态切换、技能路由、TTS、
   播放都在这里，可无窗口运行。
 - **协议层**（`protocol/`）用 `Message{id, topic, action, params}` /
@@ -155,6 +156,9 @@ WAV 时长（而不是固定值），长回答不会被截断。TTS 或音频设
 |---|---|
 | `zf_001` | 默认中文女声 |
 | `zf_004` / `zf_017` / `zf_027` | 其他 Kokoro 中文女声 |
+
+「窗口字幕」默认关闭（`appearance.subtitles: false`）：打开后桌面端在窗口底部
+绘制回答文字，首帧门控等待时也显示状态行；关闭时画面只有 3D 内容与声音。
 
 卡片下的「全息细节」是四个独立开关，写入同一份 `appearance.effects`：
 

@@ -20,6 +20,41 @@ namespace klina::security
 // Aggregate state of one logical command (one idempotency key). Attempts are
 // separate ledger rows: a retry appends an attempt, it never rewrites the
 // original attempt's evidence.
+//
+// State semantics (K-003). The journal and the local SQLite transaction are
+// one atomic unit; the remote device, Home Assistant or subprocess is not.
+// No state below claims a distributed transaction:
+//
+//   Prepared   The command row, PREPARED audit and (when durable) the saga
+//              row are committed locally. No handler has run and no byte has
+//              been written. This is the only state from which replaying the
+//              request is provably safe.
+//   Dispatched The local send barrier opened: a permit was granted and
+//              TryBeginSend succeeded, so the local side has entered the
+//              dispatch phase. This proves intent to send, not that the
+//              remote side received or executed anything. A crash here is
+//              "possibly sent".
+//   Confirmed  A handler returned success and the result audit is durable.
+//              The remote side accepted the request; the journal still does
+//              not prove the physical effect persisted beyond what the
+//              handler verified.
+//   Failed     The handler returned a definitive failure before the remote
+//              side could have acted (rejected before send, policy denial,
+//              schema error). Only this state is safe to retry automatically.
+//   UnknownOutcome
+//              The request may have been sent but no definitive result was
+//              observed (transport failure after send, crash between
+//              Dispatched and Confirmed, verification timeout, missing
+//              handler). It must never be replayed automatically; recovery
+//              either reads the remote state back or asks the user.
+//   RecoveryRequired
+//              Startup reconciliation found the row unfinished and cannot
+//              tell whether the side effect happened. Same handling as
+//              UnknownOutcome, but terminal for the owning task.
+//
+// Startup recovery therefore distinguishes "definitely not sent" (Prepared)
+// from "possibly sent" (Dispatched/UnknownOutcome) and never invents a
+// missing result.
 enum class CommandState
 {
     Prepared = 0,

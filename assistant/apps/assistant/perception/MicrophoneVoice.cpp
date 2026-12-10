@@ -1,5 +1,7 @@
 #include "apps/assistant/perception/MicrophoneVoice.h"
 
+#include "apps/assistant/perception/SocketWrite.h"
+
 #include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>
@@ -34,8 +36,6 @@ namespace klina::app
 
 namespace
 {
-
-constexpr std::size_t kMaxQueuedVoiceEvents = 128;
 
 std::int64_t MonotonicMillis()
 {
@@ -86,52 +86,17 @@ std::size_t EdgeLength(const std::string& text, std::size_t position)
     return 0;
 }
 
-// The wake name has exactly one spelling: 克琳娜. A spoken prefix ("嘿"/"嗨"/
-// "黑"/"海"/"你好") may precede it, but no other transcription of the name is
-// accepted — not even a homophone the recognizer would otherwise produce.
-bool ContainsWakePhrase(const std::string& normalized)
-{
-    static const char* const kVariants[] = {
-        "嘿克琳娜", "嗨克琳娜", "黑克琳娜", "海克琳娜",
-        "你好克琳娜", "克琳娜",
-    };
-    for (const char* variant : kVariants)
-    {
-        if (normalized.find(variant) != std::string::npos)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-// A final that contains only the wake phrase is not a command. Keep the
-// session armed and wait for the next final; the state machine must never see
-// an empty command.
-bool IsWakeOnly(const std::string& normalized)
-{
-    static const char* const kWakeOnly[] = {
-        "嘿克琳娜", "嗨克琳娜", "黑克琳娜", "海克琳娜",
-        "你好克琳娜", "克琳娜",
-    };
-    for (const char* variant : kWakeOnly)
-    {
-        if (normalized == variant)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 } // namespace
 
 MicrophoneVoice::MicrophoneVoice(Callbacks callbacks,
                                  std::string helper_app_path,
-                                 std::string socket_path)
+                                 std::string socket_path,
+                                 std::unique_ptr<WakeDetector> wake_detector)
     : m_Callbacks(std::move(callbacks))
     , m_HelperAppPath(std::move(helper_app_path))
     , m_SocketPath(std::move(socket_path))
+    , m_WakeDetector(wake_detector ? std::move(wake_detector)
+                                   : MakeAsrFallbackWakeDetector())
 {
 }
 
@@ -182,12 +147,34 @@ bool MicrophoneVoice::Start()
     {
         return false;
     }
+    // A previous reader may have exited on its own (helper disconnect or
+    // accept timeout) without Stop() being called. Join it before reusing the
+    // thread object, and close whatever it left behind.
+    if (m_Reader.joinable())
+    {
+        m_Reader.join();
+    }
+    const int leftover_client = m_ClientFd.exchange(-1);
+    if (leftover_client >= 0)
+    {
+        ::close(leftover_client);
+    }
+    if (m_ListenFd >= 0)
+    {
+        ::close(m_ListenFd);
+        m_ListenFd = -1;
+    }
+    // New connection generation: stale Ready/queued events from the previous
+    // helper session must not reach the next one.
+    m_Queue.Clear();
+    m_ReadyGeneration = 0;
+    m_WriteFailed = false;
+    ++m_ConnectionGeneration;
     m_SessionId = common::Uuid::Generate().ToString();
     m_LastHelperSequence = 0;
     m_LocalSequence = 0;
     m_OutOfOrderEvents = 0;
     m_SequenceGaps = 0;
-    m_DroppedEvents = 0;
     m_ProtocolErrors = 0;
     m_CurrentUtteranceId.clear();
     m_WakeUtteranceId.clear();
@@ -250,6 +237,16 @@ void MicrophoneVoice::Stop()
         {
             m_Reader.join();
         }
+        const int leftover_client = m_ClientFd.exchange(-1);
+        if (leftover_client >= 0)
+        {
+            ::close(leftover_client);
+        }
+        if (m_ListenFd >= 0)
+        {
+            ::close(m_ListenFd);
+            m_ListenFd = -1;
+        }
         return;
     }
     const int client_fd = m_ClientFd.load();
@@ -278,7 +275,8 @@ void MicrophoneVoice::Stop()
     ::unlink(m_SocketPath.c_str());
 }
 
-void MicrophoneVoice::Queue(EventKind kind, VoiceEvent event, bool speaking)
+void MicrophoneVoice::Queue(VoiceEventKind kind, VoiceEvent event,
+                            bool speaking)
 {
     if (event.event_id.empty())
     {
@@ -302,23 +300,31 @@ void MicrophoneVoice::Queue(EventKind kind, VoiceEvent event, bool speaking)
     }
     event.sequence = ++m_LocalSequence;
 
-    std::lock_guard<std::mutex> lock(m_Mutex);
-    if (m_Events.size() >= kMaxQueuedVoiceEvents)
-    {
-        ++m_DroppedEvents;
-        if (m_DroppedEvents == 1 || m_DroppedEvents % 32 == 0)
-        {
-            LOG_WARN("Voice: event queue full, dropped "
-                     << m_DroppedEvents << " event(s)");
-        }
-        return;
-    }
     LOG_INFO("Voice event: type=" << VoiceEventTypeName(event.type)
                                   << " event_id=" << event.event_id
                                   << " session=" << event.session_id
                                   << " utterance=" << event.utterance_id
                                   << " sequence=" << event.sequence);
-    m_Events.push_back(Event{kind, speaking, std::move(event)});
+    QueuedVoiceEvent queued;
+    queued.kind = kind;
+    queued.speaking = speaking;
+    queued.generation = m_ConnectionGeneration.load();
+    queued.voice = std::move(event);
+    if (!m_Queue.Push(std::move(queued)))
+    {
+        const std::uint64_t dropped = m_Queue.TotalDropped();
+        if (dropped == 1 || dropped % 32 == 0)
+        {
+            LOG_WARN("Voice: queue full, dropped "
+                     << VoiceEventKindName(kind) << " event ("
+                     << m_Queue.DroppedSummary() << ")");
+        }
+    }
+}
+
+std::string MicrophoneVoice::QueueDiagnostics() const
+{
+    return m_Queue.DroppedSummary();
 }
 
 void MicrophoneVoice::QueueSpeechActivity(bool speaking, const VoiceEvent* cause)
@@ -332,7 +338,7 @@ void MicrophoneVoice::QueueSpeechActivity(bool speaking, const VoiceEvent* cause
     {
         event.utterance_id = cause->utterance_id;
     }
-    Queue(EventKind::SpeechActivity, std::move(event), speaking);
+    Queue(VoiceEventKind::SpeechActivity, std::move(event), speaking);
 }
 
 void MicrophoneVoice::QueueError(std::string code, std::string message,
@@ -353,7 +359,7 @@ void MicrophoneVoice::QueueError(std::string code, std::string message,
         event.utterance_id = cause->utterance_id;
         event.turn_id = cause->turn_id;
     }
-    Queue(EventKind::Error, std::move(event));
+    Queue(VoiceEventKind::Error, std::move(event));
 }
 
 void MicrophoneVoice::ReportProtocolError(std::string message)
@@ -369,29 +375,33 @@ void MicrophoneVoice::ReportProtocolError(std::string message)
 
 void MicrophoneVoice::Drain()
 {
-    std::deque<Event> events;
+    std::deque<QueuedVoiceEvent> events = m_Queue.Drain();
+    for (const QueuedVoiceEvent& event : events)
     {
-        std::lock_guard<std::mutex> lock(m_Mutex);
-        events.swap(m_Events);
-    }
-    for (const Event& event : events)
-    {
+        // A Stop/Start replaced the helper session. Anything still queued
+        // from the old connection (including a late Ready) is stale. Read the
+        // generation per event: a callback in this batch may Start() again.
+        const std::uint64_t generation = m_ConnectionGeneration.load();
+        if (event.generation != generation)
+        {
+            continue;
+        }
         switch (event.kind)
         {
-        case EventKind::Wake:
+        case VoiceEventKind::Wake:
             if (m_Callbacks.on_wake)
             {
                 m_Callbacks.on_wake(event.voice.utterance_id);
             }
             break;
-        case EventKind::Utterance:
+        case VoiceEventKind::Utterance:
             if (m_Callbacks.on_utterance)
             {
                 m_Callbacks.on_utterance(event.voice.text,
                                          event.voice.utterance_id);
             }
             break;
-        case EventKind::Error:
+        case VoiceEventKind::Error:
             if (m_Callbacks.on_error)
             {
                 const std::string code = event.voice.error_code.empty()
@@ -403,16 +413,18 @@ void MicrophoneVoice::Drain()
                 m_Callbacks.on_error(code, message);
             }
             break;
-        case EventKind::SpeechActivity:
+        case VoiceEventKind::SpeechActivity:
             if (m_Callbacks.on_speech_activity)
             {
                 m_Callbacks.on_speech_activity(event.speaking);
             }
             break;
-        case EventKind::Ready:
-            if (!m_ReadyReported)
+        case VoiceEventKind::Ready:
+            // Ready is bound to the connection generation: once per helper
+            // session, and again after a Stop/Start or reconnect.
+            if (m_ReadyGeneration != event.generation)
             {
-                m_ReadyReported = true;
+                m_ReadyGeneration = event.generation;
                 if (m_Callbacks.on_ready)
                 {
                     m_Callbacks.on_ready();
@@ -433,14 +445,23 @@ void MicrophoneVoice::SetMuted(bool muted)
     m_Muted = muted;
 }
 
-void MicrophoneVoice::SendControl(const char* command)
+bool MicrophoneVoice::SendControl(const char* command)
 {
     const int client_fd = m_ClientFd.load();
-    if (client_fd >= 0)
+    if (client_fd < 0)
     {
-        const std::string text = command;
-        static_cast<void>(::write(client_fd, text.data(), text.size()));
+        return false;
     }
+    const std::string text = command;
+    if (WriteAllFd(client_fd, text.data(), text.size()))
+    {
+        return true;
+    }
+    LOG_WARN("Voice: helper control write failed: "
+             << std::strerror(errno));
+    m_WriteFailed = true;
+    ::shutdown(client_fd, SHUT_RDWR);
+    return false;
 }
 
 void MicrophoneVoice::SendReset()
@@ -620,7 +641,7 @@ void MicrophoneVoice::ProcessText(const std::string& delta)
     {
         m_Buffer.erase(0, m_Buffer.size() - 512);
     }
-    if (!ContainsWakePhrase(Normalize(m_Buffer)))
+    if (!m_WakeDetector->Contains(Normalize(m_Buffer)))
     {
         return;
     }
@@ -640,7 +661,7 @@ void MicrophoneVoice::ProcessText(const std::string& delta)
     wake.source = "wake_word";
     wake.utterance_id = m_WakeUtteranceId;
     wake.reason = "asr_fallback";
-    Queue(EventKind::Wake, std::move(wake));
+    Queue(VoiceEventKind::Wake, std::move(wake));
 }
 
 void MicrophoneVoice::HandleFinalText(const std::string& text,
@@ -655,7 +676,7 @@ void MicrophoneVoice::HandleFinalText(const std::string& text,
     if (!m_Armed)
     {
         // If partial events were lost, the final transcript can still wake.
-        if (!ContainsWakePhrase(normalized))
+        if (!m_WakeDetector->Contains(normalized))
         {
             return;
         }
@@ -674,12 +695,12 @@ void MicrophoneVoice::HandleFinalText(const std::string& text,
         wake.source = "wake_word";
         wake.utterance_id = m_WakeUtteranceId;
         wake.reason = "asr_fallback_final";
-        Queue(EventKind::Wake, std::move(wake));
+        Queue(VoiceEventKind::Wake, std::move(wake));
     }
 
     // The wake utterance can end with no command. Stay armed; the next final
     // is the command.
-    if (IsWakeOnly(normalized))
+    if (m_WakeDetector->IsWakeOnly(normalized))
     {
         return;
     }
@@ -718,16 +739,13 @@ void MicrophoneVoice::HandleFinalText(const std::string& text,
     utterance.utterance_id = std::move(id);
     utterance.reason = "asr_final";
     utterance.text = command;
-    Queue(EventKind::Utterance, std::move(utterance));
+    Queue(VoiceEventKind::Utterance, std::move(utterance));
 }
 
 void MicrophoneVoice::Reset()
 {
     m_ArmRequested.store(false);
-    {
-        std::lock_guard<std::mutex> lock(m_Mutex);
-        m_Events.clear();
-    }
+    m_Queue.Clear();
     m_ResetRequested.store(true);
 }
 
@@ -897,7 +915,7 @@ void MicrophoneVoice::ProcessVoiceEvent(const VoiceEvent& event)
     case VoiceEventType::AudioDeviceReady:
         LOG_INFO("Voice: audio device ready ("
                  << (event.reason.empty() ? "initial" : event.reason) << ")");
-        Queue(EventKind::Ready, event);
+        Queue(VoiceEventKind::Ready, event);
         return;
 
     case VoiceEventType::AudioCaptureStarted:
@@ -1066,11 +1084,21 @@ void MicrophoneVoice::ReaderLoop()
     const int client_fd = m_ClientFd.load();
     if (client_fd >= 0)
     {
+#if defined(SO_NOSIGPIPE)
+        // Darwin has no MSG_NOSIGNAL; without this a write to a helper that
+        // exited would raise SIGPIPE and terminate the assistant.
+        int no_sigpipe = 1;
+        static_cast<void>(::setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE,
+                                       &no_sigpipe, sizeof(no_sigpipe)));
+#endif
         LOG_INFO("Voice: speech helper connected");
     }
     if (client_fd < 0)
     {
-        if (m_Running.load())
+        // The reader is leaving for good. Clear the running flag before
+        // reporting so the next Start() sees a stopped service and rebuilds
+        // the socket/helper session instead of trusting a stale `true`.
+        if (m_Running.exchange(false))
         {
             QueueError("HELPER_CONNECT_TIMEOUT",
                        "speech helper did not connect; check microphone and "
@@ -1117,9 +1145,21 @@ void MicrophoneVoice::ReaderLoop()
         }
         CheckSilence();
     }
-    if (m_Running.load())
+    // Mark the connection dead before queuing so Start() can immediately
+    // rebuild the helper session. Stop() may have won the exchange; in that
+    // case the shutdown is intentional and needs no error event.
+    if (m_Running.exchange(false))
     {
-        QueueError("HELPER_DISCONNECTED", "speech helper disconnected");
+        if (m_WriteFailed.exchange(false))
+        {
+            QueueError("HELPER_WRITE_FAILED",
+                       "the speech helper connection failed while sending a "
+                       "command");
+        }
+        else
+        {
+            QueueError("HELPER_DISCONNECTED", "speech helper disconnected");
+        }
     }
 }
 

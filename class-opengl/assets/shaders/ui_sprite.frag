@@ -13,6 +13,7 @@ uniform float uNear;
 uniform float uFar;
 uniform float uFadeDistance;
 
+
 out vec4 outColor;
 
 // Mirrors detail/Dof.h: window depth -> view distance, then a linear ramp

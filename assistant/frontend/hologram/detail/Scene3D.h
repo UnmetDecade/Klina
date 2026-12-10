@@ -55,7 +55,7 @@ Camera3D MakeStageCamera3D(const StageProjector& stage, int width, int height);
 // camera of their own.
 Camera3D MakeGeometryCamera3D(int width, int height);
 
-// Which structural wireframe a mesh resource describes. The KHSE wireframe
+// Which structural wireframe a mesh resource describes. The 3D wireframe
 // renderer turns this into silhouette/feature/structural polylines instead of
 // drawing triangle edges, so a sphere reads as a globe of rings rather than a
 // dense triangulation. `None` means the resource has no wire profile and is
@@ -166,14 +166,14 @@ struct MeshInstance3D
     // giant, 4 cloud deck (Venus), 5 star (granulation and limb darkening,
     // drawn as a source instead of a lit surface). Deterministic, no assets.
     int proceduralPlanet = 0;
-    // KHSE per-instance wire density (0.4..1.6). 1.0 keeps the historical
+    // Per-instance wire density (0.4..1.6). 1.0 keeps the historical
     // look; BuildWireframePass3D multiplies the frame-wide density by this.
     float wireDensity = 1.0f;
     // Per-instance stroke width in logical pixels (0 = historical 1.25). The
     // scene uses it for a semantic hierarchy: a hero body, a casing and a
     // decorative orbit ring must not all carry the same stroke.
     float wireWidth = 0.0f;
-    // Structural edges. In a wireframe frame (KHSE) every mesh is lines only:
+    // Structural edges. In a wireframe frame every mesh is lines only:
     // its triangles exist solely as a depth occluder, and `drawEdges` says
     // whether the wire pass gives it a cage. `surfaceOpacity` is the alpha of
     // the lit surface pass, which only non-wireframe frames (the home scene's
@@ -182,12 +182,12 @@ struct MeshInstance3D
     float surfaceOpacity = 1.0f;
     // Structural stroke colour. An unset instance strokes with the material
     // colour, which is right for a pure hologram line; a lit body needs its
-    // outline to contrast with its own face, so a face-capable KHSE part sets
+    // outline to contrast with its own face, so a face-capable 3D part sets
     // a darker tint here and keeps `material.color` for the surface.
     bool hasEdgeColor = false;
     glm::vec3 edgeColor{0.0f};
     // Depth-only occluder: writes the prepass depth that culls hidden edges
-    // but never paints a face. KHSE wire-only parts use this; a surface part
+    // but never paints a face. Wire-only parts use this; a surface part
     // writes depth by drawing itself in the prepass.
     bool depthOnly = false;
 };
@@ -204,7 +204,7 @@ struct LineBatch3D
     Camera3D camera;
     std::vector<LineVertex3D> vertices; // GL_TRIANGLES, 6 per quad
     // Scene-adaptive depth treatment. The defaults are the historical stage
-    // constants; a KHSE scene replaces them with a window around its real
+    // constants; a 3D scene could replace them with a window around its real
     // subject so near parts of the body stay crisp while the far face recedes.
     // `fogStrength` tints toward the fog colour, `depthFade` additionally
     // attenuates alpha so additive far lines cannot pile up into a white
@@ -218,12 +218,12 @@ struct LineBatch3D
 };
 
 // One frame's ribbon buffer ceiling. Curve and sphere sampling is already
-// bounded by the KHSE compile budgets; this keeps a pathological document from
+// bounded by the compile budgets; this keeps a pathological document from
 // growing the per-frame upload without limit. Geometry past the ceiling is
 // dropped, which is deterministic because the append order is.
 inline constexpr std::size_t kMaxLine3DVertices = 98304u;
 
-// A screen-space particle produced by a KHSE effect. The renderer converts it
+// A screen-space particle produced by a 3D effect. The renderer converts it
 // to the existing textured point-sprite path, so particle effects get the same
 // atlas, additive blending and soft-depth fade as the star field.
 struct ParticleSprite3D
@@ -265,7 +265,7 @@ struct PostProcess3D
 };
 
 // How the mesh colour pass composites filled surfaces. Additive preserves the
-// historical hologram look; Alpha is used by mixed KHSE scenes where a solid
+// historical hologram look; Alpha is used by mixed 3D scenes where a solid
 // body must genuinely occlude what is behind it instead of adding light to it.
 enum class SurfaceBlend3D
 {
@@ -281,7 +281,7 @@ struct Frame3D
     Backdrop3D backdrop;
     PostProcess3D post;
 
-    // KHSE wireframe mode. When set, the colour pass draws the line batch
+    // Wireframe mode. When set, the colour pass draws the line batch
     // (structural edges + annotations); meshes with `depthOnly` still feed the
     // depth prepass, so edges behind the body are correctly hidden, while
     // meshes with `surfaceOpacity` paint a lit face even in this mode. Scenes
@@ -333,7 +333,7 @@ void PushWorldLine3D(Frame3D& frame,
                      float glow = 0.0f,
                      bool closed = false);
 
-// KHSE wireframe: appends the structural edge set of a unit-space primitive
+// 3D wireframe: appends the structural edge set of a unit-space primitive
 // transformed by `model`. Edges are generated from the resource's `wireShape`
 // (sphere -> latitude/longitude rings plus a camera-facing silhouette ring,
 // box -> 12 edges, cylinder -> rims plus generatrices), not from triangle
@@ -352,7 +352,7 @@ void PushWireInstance3D(Frame3D& frame,
                         float dpr,
                         float density = 1.0f);
 
-// KHSE wireframe pass. When `frame.wireframe` is set, emits the structural
+// 3D wireframe pass. When `frame.wireframe` is set, emits the structural
 // edge set of every mesh instance using that instance's material colour and
 // opacity. Call once after all scene layers have populated the frame and
 // before the renderer draws it. The meshes remain for depth occlusion only.
@@ -495,11 +495,6 @@ const char* HologramSdfVertexSource();
 // same near/far tint the mesh material applies.
 const char* HologramLineVertexSource();
 const char* HologramLineFragmentSource();
-// Document-driven scene backdrop: vertical gradient, radial glow, a
-// deterministic star field and an fbm nebula wash. All colours arrive linear
-// and the output is written straight into the HDR scene target.
-const char* KhseBackdropVertexSource();
-const char* KhseBackdropFragmentSource();
 // `mapBody` is a validated GLSL expression over p.x/p.y/p.z produced by the
 // scene compiler's shader module.
 std::string HologramSdfFragmentSource(const std::string& mapBody);
